@@ -27,6 +27,14 @@ path = "src/bin/chsh.rs"
 name = "chfn"
 path = "src/bin/chfn.rs"
 
+[[bin]]
+name = "newgrp"
+path = "src/bin/newgrp.rs"
+
+[[bin]]
+name = "gpasswd"
+path = "src/bin/gpasswd.rs"
+
 [dependencies]
 libc.workspace = true
 

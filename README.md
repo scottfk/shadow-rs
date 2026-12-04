@@ -33,13 +33,13 @@ the part of shadow where memory safety matters most.
 
 ## Status
 
-Phases 1 to 3 are done (PRs #2 to #4): the account files, `login.defs`, `--root` and
-`--prefix`, and all of `chage`, `passwd`, `chsh` and `chfn`. `passwd` changes passwords
+Phases 1 to 4 are done (PRs #2 to #5): the account files, `login.defs`, `--root` and
+`--prefix`, and all of `chage`, `passwd`, `chsh`, `chfn`, `newgrp`/`sg` and `gpasswd`. `passwd` changes passwords
 through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or, with
-`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. `newgrp`, `gpasswd`,
-`newuidmap` and `newgidmap` are next.
+`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. `newuidmap` and
+`newgidmap` are next.
 
-Everything matches C in about 400 differential cases: the same output, exit status,
+Everything matches C in about 500 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
 salts come from), the same lock, backup and rewrite steps (checked with strace), and
 the same terminal session for the interactive cases, run on a pseudo-terminal against
@@ -139,8 +139,14 @@ Two tiers, as in the earlier ports:
    prompts, and the PAM check both make (`pam_authenticate()` and `pam_acct_mgmt()` for
    the caller), tested as root and as users with the programs setuid, through hydra's
    stack on a pseudo-terminal and through permissive and denying ones.
-4. **`newgrp`/`sg` and `gpasswd`:** group membership and group passwords, `gshadow`
-   administrators and members, `sg`'s command handling, and the shell `newgrp` starts.
+4. **`newgrp`/`sg` and `gpasswd` (done, PR #5):** membership (supplementary groups,
+   member lists, split groups sharing a gid) and group passwords from `/etc/gshadow` or
+   `/etc/group`, the fork that logs the return with `SYSLOG_SG_ENAB`, the shell or
+   command and its environment and `argv[0]`; `gpasswd`'s password change, members and
+   administrators, `-r` and `-R`, with and without `/etc/gshadow`, its cleanup stack at
+   exit, and `MAX_MEMBERS_PER_GROUP` splitting a group as it's written. Tested as root
+   and as users (an administrator, a non-member, a user without a password) with the
+   programs setuid, on a pseudo-terminal where a password is asked for.
 5. **`newuidmap`/`newgidmap` and hostile input:** the subordinate id ranges, the map
    writes, the `setgroups` rule; then hostile input over all eight programs (long and
    malformed fields, colons and newlines where they don't belong, huge files, lock

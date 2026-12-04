@@ -46,3 +46,35 @@ pub fn sgr_setdbname(name: &[u8]) -> i32 {
 pub fn sgr_dbname() -> Vec<u8> {
     with(|d| d.filename.clone())
 }
+
+/// `sgr_file_present()`: `FORCE_SHADOW`, or the file exists.
+pub fn sgr_file_present() -> bool {
+    if crate::libshadow::getdef::getdef_bool("FORCE_SHADOW") {
+        return true;
+    }
+    with(|d| d.present())
+}
+
+pub fn sgr_lock() -> i32 {
+    with(|d| d.lock())
+}
+
+pub fn sgr_open(mode: i32) -> i32 {
+    with(|d| d.open(mode))
+}
+
+pub fn sgr_locate(name: &[u8]) -> Option<Sgrp> {
+    with(|d| d.locate(name).cloned())
+}
+
+pub fn sgr_update(sg: &Sgrp) -> i32 {
+    with(|d| d.update(sg))
+}
+
+pub fn sgr_close() -> i32 {
+    with(|d| d.close())
+}
+
+pub fn sgr_unlock() -> i32 {
+    with(|d| d.unlock())
+}

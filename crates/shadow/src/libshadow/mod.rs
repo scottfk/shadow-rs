@@ -3,6 +3,7 @@
 pub mod agetpass;
 pub mod atoi;
 pub mod chkname;
+pub mod cleanup;
 pub mod commonio;
 pub mod defines;
 pub mod encrypt;
@@ -13,6 +14,7 @@ pub mod getdef;
 pub mod gettime;
 pub mod groupio;
 pub mod isexpired;
+pub mod list;
 pub mod myname;
 pub mod nscd;
 pub mod obscure;
