@@ -106,7 +106,7 @@ fn is_valid_user_list(users: &[u8]) -> bool {
             Some(p) => (&r[..p], Some(&r[p + 1..])),
             None => (r, None),
         };
-        if sys::getpwnam(u).ok().flatten().is_none() {
+        if sys::getpwnam_s(u).is_none() {
             err(&msg!(PROG, ": user '", u, "' does not exist\n"));
             ok = false;
         }
@@ -235,7 +235,7 @@ fn process_flags(argv: &[Vec<u8>]) {
                     g.aflg = true;
                     g.user = a.clone();
                 });
-                if sys::getpwnam(&a).ok().flatten().is_none() {
+                if sys::getpwnam_s(&a).is_none() {
                     err(&msg!(PROG, ": user '", &a, "' does not exist\n"));
                     sys::exit(E_BAD_ARG);
                 }
