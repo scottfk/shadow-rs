@@ -829,3 +829,421 @@ pub fn secure_getenv(name: &str) -> Option<Vec<u8>> {
     // environment, copied at once.
     unsafe { bytes(secure_getenv(n.as_ptr())) }
 }
+
+// --- C's standard streams ---
+
+unsafe extern "C" {
+    static mut stdin: *mut libc::FILE;
+    static mut stdout: *mut libc::FILE;
+    static mut stderr: *mut libc::FILE;
+}
+
+/// Which standard stream.
+#[derive(Debug, Clone, Copy)]
+pub enum Stream {
+    Out,
+    Err,
+}
+
+fn stream(s: Stream) -> *mut libc::FILE {
+    // SAFETY: reading glibc's stream pointers, which are valid for the whole process.
+    unsafe {
+        match s {
+            Stream::Out => stdout,
+            Stream::Err => stderr,
+        }
+    }
+}
+
+/// `fwrite(b, 1, len, stream)`: `false` on a short write.
+pub fn fwrite(s: Stream, b: &[u8]) -> bool {
+    if b.is_empty() {
+        return true;
+    }
+    // SAFETY: b is valid for its length; the stream is glibc's.
+    unsafe { libc::fwrite(b.as_ptr().cast(), 1, b.len(), stream(s)) == b.len() }
+}
+
+/// `fflush(stream)`.
+pub fn fflush(s: Stream) {
+    // SAFETY: the stream is glibc's.
+    unsafe { libc::fflush(stream(s)) };
+}
+
+/// `fgets(buf, size, stdin)`.
+pub fn fgets_stdin(size: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; size.max(1)];
+    // SAFETY: buf has size bytes; stdin is glibc's.
+    let r = unsafe { libc::fgets(buf.as_mut_ptr().cast(), size as c_int, stdin) };
+    if r.is_null() {
+        zero(&mut buf);
+        return None;
+    }
+    // fgets() can read NULs; the caller looks at the C string anyway, but keep what
+    // was read up to the end mark fgets() wrote.
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let v = buf[..n].to_vec();
+    zero(&mut buf);
+    Some(v)
+}
+
+// --- libcrypt ---
+
+#[link(name = "crypt")]
+unsafe extern "C" {
+    fn crypt(key: *const c_char, salt: *const c_char) -> *mut c_char;
+    fn crypt_gensalt(prefix: *const c_char, count: libc::c_ulong, rbytes: *const c_char, nrbytes: c_int)
+    -> *mut c_char;
+}
+
+/// `crypt(key, salt)`: the result, or `None` (errno set).
+pub fn crypt_(key: &[u8], salt: &[u8]) -> Option<Vec<u8>> {
+    let mut k = cstring(key).into_bytes_with_nul();
+    let s = cstring(salt);
+    // SAFETY: both are valid C strings; the result is crypt()'s static buffer, copied
+    // at once.
+    let r = unsafe { bytes(crypt(k.as_ptr().cast(), s.as_ptr())) };
+    zero(&mut k);
+    r
+}
+
+/// `crypt_gensalt(prefix, count, NULL, 0)`: libxcrypt gets its own entropy.
+pub fn crypt_gensalt_(prefix: &[u8], count: u64) -> Option<Vec<u8>> {
+    let p = cstring(prefix);
+    // SAFETY: p is a valid C string; a null rbytes asks libxcrypt for entropy; the
+    // result is a static buffer, copied at once.
+    unsafe { bytes(crypt_gensalt(p.as_ptr(), count, std::ptr::null(), 0)) }
+}
+
+/// `getentropy(buf)`.
+pub fn getentropy(buf: &mut [u8]) -> bool {
+    // SAFETY: buf is valid for its length (at most 256 here).
+    unsafe { libc::getentropy(buf.as_mut_ptr().cast(), buf.len()) == 0 }
+}
+
+// --- PAM ---
+
+pub const PAM_SUCCESS: c_int = 0;
+pub const PAM_CONV_ERR: c_int = 19;
+pub const PAM_SILENT: c_int = 0x8000;
+pub const PAM_CHANGE_EXPIRED_AUTHTOK: c_int = 0x0020;
+pub const PAM_PROMPT_ECHO_OFF: c_int = 1;
+pub const PAM_PROMPT_ECHO_ON: c_int = 2;
+pub const PAM_ERROR_MSG: c_int = 3;
+pub const PAM_TEXT_INFO: c_int = 4;
+
+#[repr(C)]
+struct PamMessage {
+    msg_style: c_int,
+    msg: *const c_char,
+}
+
+#[repr(C)]
+struct PamResponse {
+    resp: *mut c_char,
+    resp_retcode: c_int,
+}
+
+type ConvFn = unsafe extern "C" fn(c_int, *mut *const PamMessage, *mut *mut PamResponse, *mut libc::c_void) -> c_int;
+
+#[repr(C)]
+struct PamConv {
+    conv: Option<ConvFn>,
+    appdata_ptr: *mut libc::c_void,
+}
+
+#[link(name = "pam")]
+unsafe extern "C" {
+    fn pam_start(
+        service: *const c_char,
+        user: *const c_char,
+        conv: *const PamConv,
+        pamh: *mut *mut libc::c_void,
+    ) -> c_int;
+    fn pam_chauthtok(pamh: *mut libc::c_void, flags: c_int) -> c_int;
+    fn pam_end(pamh: *mut libc::c_void, status: c_int) -> c_int;
+    fn pam_strerror(pamh: *mut libc::c_void, errnum: c_int) -> *const c_char;
+}
+
+#[link(name = "pam_misc")]
+unsafe extern "C" {
+    fn misc_conv(
+        num_msg: c_int,
+        msgm: *mut *const PamMessage,
+        response: *mut *mut PamResponse,
+        appdata: *mut libc::c_void,
+    ) -> c_int;
+}
+
+/// A message the PAM modules sent, for a conversation written in Rust.
+#[derive(Debug)]
+pub struct PamMsg {
+    pub style: c_int,
+    pub msg: Option<Vec<u8>>,
+}
+
+/// A Rust conversation: answers (a response or none) for every message, or `Err` for
+/// `PAM_CONV_ERR`.
+pub type Converse = dyn FnMut(&[PamMsg]) -> Result<Vec<Option<Vec<u8>>>, ()>;
+
+/// The `pam_conv` function that calls a [`Converse`] (its `appdata_ptr`).
+unsafe extern "C" fn rust_conv(
+    num_msg: c_int,
+    msg: *mut *const PamMessage,
+    resp: *mut *mut PamResponse,
+    appdata: *mut libc::c_void,
+) -> c_int {
+    // SAFETY: appdata is the &mut Box<Converse> PamHandle::start() passed, alive for
+    // the handle's life; msg holds num_msg valid message pointers (Linux-PAM's
+    // layout); resp is a valid out-pointer.
+    unsafe {
+        if num_msg <= 0 {
+            return PAM_CONV_ERR;
+        }
+        let f = &mut *appdata.cast::<Box<Converse>>();
+        let msgs: Vec<PamMsg> = (0..num_msg as usize)
+            .map(|i| {
+                let m = &**msg.add(i);
+                PamMsg { style: m.msg_style, msg: bytes(m.msg) }
+            })
+            .collect();
+        let Ok(answers) = f(&msgs) else {
+            *resp = std::ptr::null_mut();
+            return PAM_CONV_ERR;
+        };
+        // libpam frees the array and the strings with free().
+        let r = libc::calloc(num_msg as usize, std::mem::size_of::<PamResponse>()).cast::<PamResponse>();
+        if r.is_null() {
+            return PAM_CONV_ERR;
+        }
+        for (i, a) in answers.iter().enumerate().take(num_msg as usize) {
+            let p = &mut *r.add(i);
+            p.resp_retcode = 0;
+            p.resp = match a {
+                Some(v) => {
+                    let c = cstring(v);
+                    libc::strdup(c.as_ptr())
+                }
+                None => std::ptr::null_mut(),
+            };
+        }
+        *resp = r;
+        PAM_SUCCESS
+    }
+}
+
+/// A PAM handle.
+pub struct PamHandle {
+    h: *mut libc::c_void,
+    _conv: Box<PamConv>,
+    _rust: Option<Box<Box<Converse>>>,
+}
+
+impl std::fmt::Debug for PamHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PamHandle").field("h", &self.h).finish_non_exhaustive()
+    }
+}
+
+impl PamHandle {
+    /// `pam_start(service, user, &conv, &pamh)`, with libpam_misc's `misc_conv()`
+    /// (`None`) or a Rust conversation.
+    pub fn start(service: &str, user: &[u8], rust: Option<Box<Converse>>) -> Result<PamHandle, c_int> {
+        let s = cstring(service.as_bytes());
+        let u = cstring(user);
+        let mut rust = rust.map(Box::new);
+        let conv = Box::new(match rust.as_mut() {
+            None => PamConv { conv: Some(misc_conv), appdata_ptr: std::ptr::null_mut() },
+            Some(b) => PamConv { conv: Some(rust_conv), appdata_ptr: (&mut **b as *mut Box<Converse>).cast() },
+        });
+        let mut h = std::ptr::null_mut();
+        // SAFETY: s and u are valid C strings; conv (and what its appdata points to)
+        // is boxed and kept in the handle; h receives the handle.
+        let r = unsafe { pam_start(s.as_ptr(), u.as_ptr(), &*conv, &mut h) };
+        if r != PAM_SUCCESS {
+            return Err(r);
+        }
+        Ok(PamHandle { h, _conv: conv, _rust: rust })
+    }
+
+    /// `pam_chauthtok(pamh, flags)`.
+    pub fn chauthtok(&mut self, flags: c_int) -> c_int {
+        // SAFETY: h is a live handle.
+        unsafe { pam_chauthtok(self.h, flags) }
+    }
+
+    /// `pam_strerror(pamh, errnum)`.
+    pub fn strerror(&self, errnum: c_int) -> Vec<u8> {
+        // SAFETY: h is a live handle; the result is a static string, copied.
+        unsafe { bytes(pam_strerror(self.h, errnum)) }.unwrap_or_default()
+    }
+
+    /// `pam_end(pamh, status)`.
+    pub fn end(self, status: c_int) -> c_int {
+        // SAFETY: h is a live handle, ended once (self is consumed).
+        unsafe { pam_end(self.h, status) }
+    }
+}
+
+// --- readpassphrase() (lib/readpassphrase.c, from OpenBSD via libbsd) ---
+
+pub const RPP_ECHO_ON: c_int = 0x01;
+pub const RPP_REQUIRE_TTY: c_int = 0x02;
+pub const RPP_STDIN: c_int = 0x20;
+
+const NSIG: usize = 65;
+
+static SIGNO: [std::sync::atomic::AtomicBool; NSIG] = [const { std::sync::atomic::AtomicBool::new(false) }; NSIG];
+
+extern "C" fn rpp_handler(s: c_int) {
+    if let Some(f) = SIGNO.get(s as usize) {
+        f.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// `readpassphrase(prompt, buf, bufsiz, flags)`: the passphrase (at most
+/// `bufsiz - 1` bytes, the rest of the line dropped), or `None` with errno set. The
+/// caller clears what it gets.
+// The empty loop retries tcsetattr() when a signal interrupts it, as C does.
+#[allow(clippy::missing_spin_loop)]
+pub fn readpassphrase(prompt: &[u8], bufsiz: usize, flags: c_int) -> Option<Vec<u8>> {
+    if bufsiz == 0 {
+        set_errno(libc::EINVAL);
+        return None;
+    }
+    let sigs = [
+        libc::SIGALRM,
+        libc::SIGHUP,
+        libc::SIGINT,
+        libc::SIGPIPE,
+        libc::SIGQUIT,
+        libc::SIGTERM,
+        libc::SIGTSTP,
+        libc::SIGTTIN,
+        libc::SIGTTOU,
+    ];
+    // SAFETY: plain system calls on descriptors this function opens or the standard
+    // ones, termios and sigaction structures on the stack, and a signal handler that
+    // only stores to atomics.
+    unsafe {
+        loop {
+            for s in &SIGNO {
+                s.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            let mut nr: isize;
+            let mut input: c_int;
+            let output: c_int;
+            if flags & RPP_STDIN != 0 || {
+                input = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR);
+                input == -1
+            } {
+                if flags & RPP_REQUIRE_TTY != 0 {
+                    set_errno(libc::ENOTTY);
+                    return None;
+                }
+                input = 0;
+                output = 2;
+            } else {
+                output = input;
+            }
+            let mut oterm: libc::termios = std::mem::zeroed();
+            let mut term: libc::termios;
+            if input != 0 && libc::tcgetattr(input, &mut oterm) == 0 {
+                term = oterm;
+                if flags & RPP_ECHO_ON == 0 {
+                    term.c_lflag &= !(libc::ECHO | libc::ECHONL);
+                }
+                libc::tcsetattr(input, libc::TCSAFLUSH, &term);
+            } else {
+                term = std::mem::zeroed();
+                term.c_lflag |= libc::ECHO;
+                oterm = std::mem::zeroed();
+                oterm.c_lflag |= libc::ECHO;
+            }
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            libc::sigemptyset(&mut sa.sa_mask);
+            sa.sa_flags = 0;
+            sa.sa_sigaction = rpp_handler as *const () as usize;
+            let mut saved: Vec<libc::sigaction> = Vec::with_capacity(sigs.len());
+            for &s in &sigs {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(s, &sa, &mut old);
+                saved.push(old);
+            }
+            if flags & RPP_STDIN == 0 {
+                libc::write(output, prompt.as_ptr().cast(), prompt.len());
+            }
+            let mut buf: Vec<u8> = Vec::with_capacity(bufsiz);
+            let end = bufsiz - 1;
+            loop {
+                let mut ch = 0u8;
+                nr = libc::read(input, (&mut ch as *mut u8).cast(), 1);
+                if nr != 1 || ch == b'\n' || ch == b'\r' {
+                    break;
+                }
+                if buf.len() < end {
+                    buf.push(ch);
+                }
+            }
+            let save_errno = errno();
+            if term.c_lflag & libc::ECHO == 0 {
+                libc::write(output, c"\n".as_ptr().cast(), 1);
+            }
+            let same = libc::memcmp(
+                (&term as *const libc::termios).cast(),
+                (&oterm as *const libc::termios).cast(),
+                std::mem::size_of::<libc::termios>(),
+            ) == 0;
+            if !same {
+                let sigttou = SIGNO[libc::SIGTTOU as usize].load(std::sync::atomic::Ordering::SeqCst);
+                while libc::tcsetattr(input, libc::TCSAFLUSH, &oterm) == -1
+                    && errno() == libc::EINTR
+                    && !SIGNO[libc::SIGTTOU as usize].load(std::sync::atomic::Ordering::SeqCst)
+                {}
+                SIGNO[libc::SIGTTOU as usize].store(sigttou, std::sync::atomic::Ordering::SeqCst);
+            }
+            for (i, &s) in [
+                libc::SIGALRM,
+                libc::SIGHUP,
+                libc::SIGINT,
+                libc::SIGQUIT,
+                libc::SIGPIPE,
+                libc::SIGTERM,
+                libc::SIGTSTP,
+                libc::SIGTTIN,
+                libc::SIGTTOU,
+            ]
+            .iter()
+            .enumerate()
+            {
+                // Restored in C's order (SIGQUIT before SIGPIPE), each from its own save.
+                let idx = sigs.iter().position(|&x| x == s).unwrap_or(i);
+                libc::sigaction(s, &saved[idx], std::ptr::null_mut());
+            }
+            if input != 0 {
+                libc::close(input);
+            }
+            let mut need_restart = false;
+            for (i, f) in SIGNO.iter().enumerate() {
+                if f.load(std::sync::atomic::Ordering::SeqCst) {
+                    libc::kill(libc::getpid(), i as c_int);
+                    if i as c_int == libc::SIGTSTP || i as c_int == libc::SIGTTIN || i as c_int == libc::SIGTTOU {
+                        need_restart = true;
+                    }
+                }
+            }
+            if need_restart {
+                zero(&mut buf);
+                continue;
+            }
+            if save_errno != 0 {
+                set_errno(save_errno);
+            }
+            if nr == -1 {
+                zero(&mut buf);
+                return None;
+            }
+            return Some(buf);
+        }
+    }
+}

@@ -1,0 +1,4 @@
+Test fixtures for the account files. The hashes are of throwaway test passwords:
+root root-pw1 (SHA-512), alice alice-pw1 (SHA-512), bob bob-pw1 (SHA-256, locked),
+dave dave-pw1 (SHA-512; the one account that is neither expired nor locked).
+login.defs is hydra's (Gentoo's for USE="acl pam").

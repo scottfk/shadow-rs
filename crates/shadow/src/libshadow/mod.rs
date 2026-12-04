@@ -1,9 +1,11 @@
 //! Upstream's `lib/`: the code the programs share.
 
+pub mod agetpass;
 pub mod atoi;
 pub mod chkname;
 pub mod commonio;
 pub mod defines;
+pub mod encrypt;
 pub mod env;
 pub mod fd;
 pub mod fields;
@@ -13,10 +15,13 @@ pub mod groupio;
 pub mod isexpired;
 pub mod myname;
 pub mod nscd;
+pub mod obscure;
+pub mod pam_pass;
 pub mod prefix_flag;
 pub mod pwd_init;
 pub mod pwio;
 pub mod root_flag;
+pub mod salt;
 pub mod sgroupio;
 pub mod shadowio;
 pub mod shadowlog;
