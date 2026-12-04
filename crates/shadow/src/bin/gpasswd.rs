@@ -490,7 +490,7 @@ fn main() {
             g.members.clone(),
         )
     });
-    let output = 'done: {
+    'done: {
         if rflg {
             if shadowgrp {
                 grent.passwd = Some(SHADOW_PASSWD_STRING.to_vec());
@@ -553,8 +553,7 @@ fn main() {
             sys::signal_handler(s, catch_signals);
         }
         change_passwd(&mut grent, &mut sgent);
-    };
-    let () = output;
+    }
 
     if sys::setuid(0).is_err() {
         err(b"Cannot change ID to root.\n");
