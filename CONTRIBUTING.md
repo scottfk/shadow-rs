@@ -48,8 +48,9 @@ the README describes it as it grows.
 ## Building and testing
 
 You need Rust 1.88 or newer (edition 2024). For the tests you also need a C compiler and
-the PAM and libxcrypt headers to build upstream shadow, pam_wrapper (for the PAM stacks
-the tests use), strace, unprivileged user namespaces, a subordinate id range of at least
+the PAM and libxcrypt headers to build upstream shadow, the PAM modules the test
+stacks use (pam_unix, pam_deny, pam_permit, pam_echo, and pam_passwdqc for the default
+stack), strace, unprivileged user namespaces, a subordinate id range of at least
 65536 for your user in `/etc/subuid` and `/etc/subgid`, and the checkout on a file
 system that isn't mounted `nosuid` (the tests install setuid and setgid copies of the
 programs inside their user namespace). The `en_US.UTF-8` and `en_GB.UTF-8` locales are
@@ -71,8 +72,9 @@ clean.**
 Most testing is done by running the C reference and shadow-rs side by side on the same
 input, the way the earlier ports do it:
 
-- Each case runs in private namespaces with its own `/etc` and a PAM stack of
-  pam_wrapper's test modules; answers to prompts come through a pty.
+- Each case runs in private namespaces with its own `/etc` (and PAM stack, for the
+  password changes); answers to prompts come through a pseudo-terminal, and the
+  entropy salts come from is fixed, so hashes compare.
 - Everything they do is compared: stdout, stderr, the terminal, syslog lines, the exit
   status, the account files afterward (contents, modes, owners, backups), and the order
   of the file operations on them.

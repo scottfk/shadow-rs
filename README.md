@@ -33,18 +33,20 @@ the part of shadow where memory safety matters most.
 
 ## Status
 
-Phase 1 is done (PR #2): the account files, `login.defs`, `--root` and `--prefix`, all
-of `chage` (listing, the option-driven changes and the interactive prompts), and the
-parts of `passwd` that don't change a password: the status reports (`-S`, `-Sa`) and
-root's `-l`, `-u`, `-d`, `-e`, `-x`, `-w` and `-i`. Changing a password (through PAM, or
-libcrypt with `--prefix`) comes with phase 2; until then `passwd` says it can't.
+Phases 1 and 2 are done (PRs #2 and #3): the account files, `login.defs`, `--root`
+and `--prefix`, all of `chage`, and all of `passwd`: status reports, root's changes to
+an account, and changing a password through PAM (on a terminal through libpam_misc's
+conversation, or `--stdin`) or, with `--prefix`, directly with libcrypt and every
+`ENCRYPT_METHOD`. `chsh`, `chfn`, `newgrp`, `gpasswd`, `newuidmap` and `newgidmap` are
+next.
 
-Everything matches C in about 220 differential cases: the same output, exit status,
-syslog lines and account files, and the same lock, backup and rewrite steps on them
-(checked with strace), including runs as other users with the programs installed
-setuid and setgid. Porting turned up two memory-safety bugs in C shadow (a heap
-use-after-free in `chage`, and a null dereference behind `passwd --prefix -S +`); the
-port doesn't reproduce them ([SECURITY.md](SECURITY.md#fixed-in-the-port)).
+Everything matches C in about 300 differential cases: the same output, exit status,
+syslog lines and account files (password hashes included: the tests fix the entropy
+salts come from), the same lock, backup and rewrite steps (checked with strace), and
+the same terminal session for the interactive cases, run on a pseudo-terminal against
+hydra's own PAM stack and others. Porting turned up two memory-safety bugs in C shadow
+(a heap use-after-free in `chage`, and a null dereference behind `passwd --prefix -S
++`); the port doesn't reproduce them ([SECURITY.md](SECURITY.md#fixed-in-the-port)).
 
 The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
 step lands.
@@ -96,15 +98,18 @@ Two tiers, as in the earlier ports:
 
 - **Unprivileged, on the host:** each case runs the C build and then the port in a
   private user, mount and pid namespace where the caller is mapped to root, with its own
-  `/etc` (the fixtures in `crates/shadow/tests/fixtures`, or the case's own files; later
-  `pam.d` stacks built from [pam_wrapper](https://cwrap.org/pam_wrapper.html)'s test
-  modules, so no real passwords are involved). The program is installed with the case's
+  `/etc` (the fixtures in `crates/shadow/tests/fixtures`, with throwaway test passwords,
+  or the case's own files, `pam.d` stacks included). The program is installed with the case's
   owner and mode (setuid and setgid copies work in the namespace) and run as root or,
   through a small `runas` helper, as another user. The comparison covers stdout,
   stderr, the exit status, syslog lines, the account files afterward (contents, modes,
   owners, backups and lock files), and, for runs that aren't setuid, the file
-  operations on them as strace sees them. Where the port fixes a C memory-safety bug,
-  the case checks that C still shows it and that the port does what C meant to.
+  operations on them as strace sees them. Interactive cases run on a pseudo-terminal
+  driven by a script (`tests/tools/ptyrun.c`, which waits for each prompt before
+  typing), and compare the whole terminal session. An `LD_PRELOAD` shim fixes the
+  entropy salts are made from, so hashes compare too (setuid runs ignore it, and their
+  hashes are compared as `$HASH`). Where the port fixes a C memory-safety bug, the case
+  checks that C still shows it and that the port does what C meant to.
 - **As root, on a test VM:** if a later phase needs it (see the open questions).
 
 ## Roadmap
@@ -118,10 +123,18 @@ Two tiers, as in the earlier ports:
    `-l`, `-u`, `-d`, `-e`, `-x`, `-w`, `-i` (moved here from phase 2: none of them
    touches a password). Found: the two C bugs in SECURITY.md, and that 4.20 empties the
    minimum-age field of every shadow entry it rewrites (QUIRKS.md).
-2. **PAM, crypt and the password change:** the PAM conversation (through pam_wrapper in
-   tests), the libcrypt calls and `salt.c` (every `ENCRYPT_METHOD` and its rounds), and
-   the rest of `passwd`: the change itself through PAM (`-k`, `-q`, `-s`) and, with
-   `--prefix`, through `new_password()` and libcrypt.
+2. **PAM, crypt and the password change (done, PR #3):** the PAM calls with libpam_misc's
+   `misc_conv()` and the `--stdin` conversation (written in Rust), `readpassphrase()`
+   and `agetpass()`, libcrypt through `crypt()` and `crypt_gensalt()`, `salt.c` (every
+   `ENCRYPT_METHOD`, with `SHA_CRYPT_*_ROUNDS`, `BCRYPT_*_ROUNDS` and
+   `YESCRYPT_COST_FACTOR`), `pw_encrypt()`, `obscure()`, and the rest of `passwd`: `-k`,
+   `-q`, `-s`, and `new_password()` for `--prefix`. The programs use glibc's own
+   `stdout` and `stderr`, so their buffering (and its order with what libpam writes) is
+   C's. Tested on a pseudo-terminal (`tests/tools/ptyrun.c`) with hydra's PAM stack,
+   pam_unix with SHA-512 and yescrypt, pam_deny and pam_echo, as root and as a user
+   with `passwd` installed setuid, with the entropy for salts fixed by an `LD_PRELOAD`
+   shim (`tests/tools/fakerandom.c`) so the hashes compare. pam_wrapper's modules
+   turned out not to be needed: the sandbox has its own `/etc/pam.d`.
 3. **`chsh` and `chfn`:** `/etc/shells` and the shell checks, `chfn`'s field validation
    and `CHFN_RESTRICT`, and their PAM checks.
 4. **`newgrp`/`sg` and `gpasswd`:** group membership and group passwords, `gshadow`
@@ -142,8 +155,9 @@ Open questions, to settle in the phase where they come up:
 - Whether the root tier on a VM is still needed: settled for phase 1 (no). Setuid and
   setgid programs work in the host tier's user namespace (the build directory isn't
   mounted `nosuid`, and the files' owner is mapped), so runs as other users through
-  real setuid copies are tested there. What needs real root (PAM's own stacks, the
-  kernel's id maps for other users' namespaces) is settled in phases 2 and 5.
+  real setuid copies are tested there. PAM needed nothing more (phase 2): the
+  sandbox's `/etc/pam.d` and the real modules work as root and setuid. What's left is
+  whether the kernel's id maps for other users' namespaces need it (phase 5).
 
 Not planned: the other shadow programs (`useradd` and the rest, `vipw`, `login`, `su`,
 `newusers`, `chpasswd`, `pwck`, `grpck`, `faillog`, `lastlog`, `getsubids`) and

@@ -68,13 +68,19 @@ pub fn rust_binary(prog: &str) -> PathBuf {
 
 /// Build a C helper once into target/difftest/.tools, from `src` (relative to the
 /// crate).
-fn build_tool(name: &str, src: &str) -> PathBuf {
+fn build_tool(name: &str, src: &str, flags: &[&str]) -> PathBuf {
     let dir = workspace_dir().join("target/difftest/.tools");
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join(name);
     let tmp = dir.join(format!("{name}.{}", std::process::id()));
-    let st =
-        Command::new("cc").args(["-O2", "-Wall", "-o"]).arg(&tmp).arg(manifest_dir().join(src)).status().expect("cc");
+    let st = Command::new("cc")
+        .args(["-O2", "-Wall"])
+        .args(flags)
+        .arg("-o")
+        .arg(&tmp)
+        .arg(manifest_dir().join(src))
+        .status()
+        .expect("cc");
     assert!(st.success(), "building {name} failed");
     std::fs::rename(&tmp, &out).unwrap();
     out
@@ -83,7 +89,19 @@ fn build_tool(name: &str, src: &str) -> PathBuf {
 /// tests/tools/runas.c.
 pub fn runas() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BUILT.get_or_init(|| build_tool("runas", "tests/tools/runas.c")).clone()
+    BUILT.get_or_init(|| build_tool("runas", "tests/tools/runas.c", &[])).clone()
+}
+
+/// tests/tools/ptyrun.c.
+pub fn ptyrun() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("ptyrun", "tests/tools/ptyrun.c", &[])).clone()
+}
+
+/// tests/tools/fakerandom.c, the LD_PRELOAD entropy.
+pub fn fakerandom() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("fakerandom.so", "tests/tools/fakerandom.c", &["-shared", "-fPIC"])).clone()
 }
 
 /// Where every run's `T` appears inside its sandbox.
@@ -141,6 +159,11 @@ pub struct Case {
     /// Directories (under `/` in the sandbox) whose files are listed and dumped after
     /// the run, besides `/etc`'s account files.
     pub dump: Vec<String>,
+    /// Run on a pseudo-terminal driven by this `ptyrun` script (`expect TEXT`,
+    /// `send TEXT`, `eof`, `signal NAME`) instead of with `stdin`.
+    pub pty: Option<Vec<String>>,
+    /// Compare password hashes in the account files as `$HASH` (setuid runs).
+    pub mask_hashes: bool,
 }
 
 impl Case {
@@ -158,7 +181,26 @@ impl Case {
             env: Vec::new(),
             files: Vec::new(),
             dump: Vec::new(),
+            pty: None,
+            mask_hashes: false,
         }
+    }
+
+    /// Compare password hashes as `$HASH`.
+    pub fn mask_hashes(mut self) -> Case {
+        self.mask_hashes = true;
+        self
+    }
+
+    /// Run on a pseudo-terminal, driven by `script`.
+    pub fn pty(mut self, script: &[&str]) -> Case {
+        self.pty = Some(script.iter().map(|s| s.to_string()).collect());
+        self
+    }
+
+    /// A PAM service file, `/etc/pam.d/<service>`.
+    pub fn pam(self, service: &str, contents: &str) -> Case {
+        self.etc(&format!("pam.d/{service}"), contents.as_bytes())
     }
 
     /// Replace an `/etc` file.
@@ -230,6 +272,8 @@ pub struct Outcome {
     pub files: String,
     /// The file operations on them (empty for setuid runs).
     pub ops: String,
+    /// What the terminal showed, for a run on a pseudo-terminal.
+    pub tty: String,
     /// The account files of `/etc` afterward, by name (not compared: `files` has
     /// them).
     pub etc: std::collections::BTreeMap<String, Vec<u8>>,
@@ -411,7 +455,8 @@ pub fn q(s: &str) -> String {
 fn script(case: &Case, r: &Path) -> String {
     let at_t = |a: &String| a.replace("@T@", r.to_str().unwrap());
     let args: Vec<String> = case.args.iter().map(|a| q(&at_t(a))).collect();
-    let mut env: Vec<String> = vec!["PATH=/usr/sbin:/usr/bin:/sbin:/bin".into()];
+    let mut env: Vec<String> =
+        vec!["PATH=/usr/sbin:/usr/bin:/sbin:/bin".into(), format!("LD_PRELOAD={}/bin/fakerandom.so", r.display())];
     if !case.env.iter().any(|e| e.starts_with("LANG=") || e.starts_with("LC_ALL=")) {
         env.push("LANG=C".into());
     }
@@ -431,7 +476,11 @@ for f in "$R"/hostetc/* "$R"/hostetc/.[!.]*; do
   if [ -L "$f" ]; then cp -P "$f" /etc/; else ln -s "$f" /etc/; fi
 done
 for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; do rm -f "/etc/$f"; done
-(cd "$R/etc" && for f in *; do [ -e "$f" ] || continue; cp "$f" "/etc/$f" && touch -d @1795608000 "/etc/$f"; done) || exit 95
+(cd "$R/etc" && for f in *; do [ -f "$f" ] || continue; cp "$f" "/etc/$f" && touch -d @1795608000 "/etc/$f"; done) || exit 95
+# A directory of the case's (pam.d) replaces the link with a copy of the host's.
+(cd "$R/etc" && for d in *; do [ -d "$d" ] || continue
+  rm -f "/etc/$d"; mkdir -p "/etc/$d"; [ -d "$R/hostetc/$d" ] && cp -a "$R/hostetc/$d/." "/etc/$d/"
+  cp -r "$d/." "/etc/$d/"; done) || exit 98
 "#
     );
     for (f, owner, mode) in ETC_FILES {
@@ -460,24 +509,29 @@ for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; 
         };
         cmd.push_str(&format!("\"$R/bin/runas\" {} {} {} ", u.uid, u.gid, groups));
     }
+    if case.pty.is_some() {
+        cmd = format!("\"$R/bin/ptyrun\" \"$R/pty.script\" \"$R/out/tty\" /usr/bin/env -i {} {}", env.join(" "), cmd);
+    } else {
+        cmd = format!("env -i {} {}", env.join(" "), cmd);
+    }
     s.push_str(&format!(
-        r#"(cd / && env -i {env} {cmd}"$R/x/{prog}" {args}) <"$R/stdin" >"$R/out/stdout" 2>"$R/out/stderr"
+        r#"(cd / && {cmd}"$R/x/{prog}" {args}) <"$R/stdin" >"$R/out/stdout" 2>"$R/out/stderr"
 echo "exit $?" >"$R/out/status"
 "#,
-        env = env.join(" "),
         prog = case.prog,
         args = args.join(" "),
     ));
     // Record the account files.
     let mut dirs = vec!["/etc".to_string()];
     dirs.extend(case.dump.iter().map(at_t));
-    s.push_str("(\n");
+    s.push_str("(n=0; mkdir -p \"$R/out/dump\"\n");
     for d in &dirs {
         s.push_str(&format!(
             r#"cd {d} 2>/dev/null && for f in passwd* shadow* group* gshadow* subuid* subgid* .pwd.lock; do
   [ -e "$f" ] || [ -L "$f" ] || continue
-  echo "== {d}/$f $(stat -c '%A %u:%g %h' "$f")"
-  [ -f "$f" ] && [ ! -L "$f" ] && od -An -c "$f"
+  n=$((n+1))
+  echo "$n {d}/$f $(stat -c '%A %u:%g %h' "$f")"
+  [ -f "$f" ] && [ ! -L "$f" ] && cp "$f" "$R/out/dump/$n"
 done
 "#,
             d = d
@@ -535,6 +589,53 @@ fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, c).unwrap();
     }
+}
+
+/// The account files: a header per file (path, mode, owner, links) and its contents,
+/// a line at a time, escaped. With `mask`, password hashes (`$id$...`) are replaced
+/// by `$HASH`: a setuid run doesn't get the fixed entropy, so its salts differ.
+fn render_files(t: &Path, mask: bool) -> String {
+    let list = read(t, "out/files");
+    let mut out = String::new();
+    for l in list.lines() {
+        let (n, rest) = l.split_once(' ').unwrap_or(("", l));
+        out.push_str("== ");
+        out.push_str(rest);
+        out.push('\n');
+        if let Ok(b) = std::fs::read(t.join("out/dump").join(n)) {
+            for line in b.split_inclusive(|&c| c == b'\n') {
+                let mut s = line.escape_ascii().to_string();
+                if mask {
+                    s = mask_hashes(&s);
+                }
+                out.push_str("   ");
+                out.push_str(&s);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// `$1$`, `$2b$`, `$5$`, `$6$`, `$y$` hashes up to the next `:` as `$HASH`.
+pub fn mask_hashes(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('$') {
+        let tail = &rest[i..];
+        let is_hash = ["$1$", "$2b$", "$5$", "$6$", "$y$"].iter().any(|p| tail.starts_with(p));
+        if !is_hash {
+            out.push_str(&rest[..i + 1]);
+            rest = &rest[i + 1..];
+            continue;
+        }
+        out.push_str(&rest[..i]);
+        out.push_str("$HASH");
+        let end = tail.find(':').unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The strace log, cut to the operations on the account files, with descriptors and
@@ -614,16 +715,38 @@ fn normalize_times(s: &str) -> String {
     s2
 }
 
-/// `.cioXXXXXX` names as `.cio@@@@@@`.
+/// Temporary names, `XXXXXX` filled in by `mkstemp()` (whose randomness is glibc's
+/// own): commonio's `.cioXXXXXX` and pam_unix's `.pam.<file>XXXXXX`, as `@@@@@@`.
 fn normalize_tmp(s: &str) -> String {
+    let mut s = s.to_string();
+    for prefix in [".cio", ".pam.shadow", ".pam.passwd", ".pam.group", ".pam.gshadow", ".pam.opasswd"] {
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(i) = rest.find(prefix) {
+            out.push_str(&rest[..i + prefix.len()]);
+            let tail = &rest[i + prefix.len()..];
+            let n = tail.chars().take(6).take_while(|c| c.is_ascii_alphanumeric()).count();
+            out.push_str(&"@".repeat(n));
+            rest = &tail[n..];
+        }
+        out.push_str(rest);
+        s = out;
+    }
+    s
+}
+
+/// pam_passwdqc suggests a random passphrase (from /dev/urandom): `your password:
+/// "..."` as `"@@@"`.
+fn normalize_suggestion(s: &str) -> String {
+    let key = "your password: \"";
     let mut out = String::new();
     let mut rest = s;
-    while let Some(i) = rest.find(".cio") {
-        out.push_str(&rest[..i + 4]);
-        let tail = &rest[i + 4..];
-        let n = tail.chars().take(6).take_while(|c| c.is_ascii_alphanumeric()).count();
-        out.push_str(&"@".repeat(n));
-        rest = &tail[n..];
+    while let Some(i) = rest.find(key) {
+        out.push_str(&rest[..i + key.len()]);
+        let tail = &rest[i + key.len()..];
+        let end = tail.find('"').unwrap_or(tail.len());
+        out.push_str("@@@");
+        rest = &tail[end..];
     }
     out.push_str(rest);
     out
@@ -649,6 +772,11 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     };
     link(bin, &format!("bin/{}", case.prog));
     link(&runas(), "bin/runas");
+    link(&ptyrun(), "bin/ptyrun");
+    link(&fakerandom(), "bin/fakerandom.so");
+    if let Some(p) = &case.pty {
+        std::fs::write(t.join("pty.script"), p.join("\n") + "\n").unwrap();
+    }
     let mut etc: Vec<(String, Vec<u8>)> = ETC_FILES.iter().map(|(f, _, _)| (f.to_string(), fixture(f))).collect();
     for (f, c) in &case.etc {
         etc.retain(|(g, _)| g != f);
@@ -697,11 +825,12 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     let fix = |s: String| s.replace(&root_s, "@T@");
     Outcome {
         status: read(&t, "out/status").trim().to_string(),
-        stdout: fix(read(&t, "out/stdout")),
+        stdout: normalize_suggestion(&fix(read(&t, "out/stdout"))),
         stderr: fix(read(&t, "out/stderr")),
         syslog: got.iter().map(|m| fix(render_syslog(m))).collect(),
-        files: normalize_tmp(&fix(read(&t, "out/files"))),
+        files: normalize_tmp(&fix(render_files(&t, case.mask_hashes))),
         ops: render_ops(&read(&t, "out/strace"), &root_s),
+        tty: normalize_suggestion(&fix(read(&t, "out/tty"))),
         etc: std::fs::read_dir(t.join("out/etc"))
             .map(|d| {
                 d.flatten()
@@ -751,8 +880,8 @@ pub fn check_fixed(case: Case, c_ok: impl Fn(&Outcome) -> bool, expect: impl Fn(
 }
 
 fn compare(name: &str, c: &Outcome, r: &Outcome) {
-    if (&c.status, &c.stdout, &c.stderr, &c.syslog, &c.files, &c.ops)
-        == (&r.status, &r.stdout, &r.stderr, &r.syslog, &r.files, &r.ops)
+    if (&c.status, &c.stdout, &c.stderr, &c.syslog, &c.files, &c.ops, &c.tty)
+        == (&r.status, &r.stdout, &r.stderr, &r.syslog, &r.files, &r.ops, &r.tty)
     {
         return;
     }
@@ -779,5 +908,6 @@ fn compare(name: &str, c: &Outcome, r: &Outcome) {
     field("syslog", &c.syslog.join("\n"), &r.syslog.join("\n"));
     field("files", &c.files, &r.files);
     field("ops", &c.ops, &r.ops);
+    field("tty", &c.tty, &r.tty);
     panic!("{msg}");
 }

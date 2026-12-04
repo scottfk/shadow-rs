@@ -1,30 +1,36 @@
 //! `src/passwd.c`: change a user's password, or its status and aging.
 //!
-//! Installed setuid root. Phase 1 has the status reports (`-S`, `-Sa`) and the
-//! root-only changes (`-l`, `-u`, `-d`, `-e`, `-x`, `-w`, `-i`); changing the password
-//! itself (through PAM, or with `--prefix` through libcrypt) comes with phase 2.
+//! Installed setuid root. The password itself is changed through PAM, or with
+//! `--prefix` directly, hashed with libcrypt.
 
 use shadow::glibc::{Passwd, Spwd};
+use shadow::libshadow::agetpass::{PASS_MAX, Pass, agetpass, agetpass_stdin};
 use shadow::libshadow::atoi::a2sl;
 use shadow::libshadow::chkname::{is_valid_upn, is_valid_user_name};
 use shadow::libshadow::defines::{LOG_ERR, LOG_INFO, LOG_WARN};
+use shadow::libshadow::encrypt::pw_encrypt;
 use shadow::libshadow::env::sanitize_env;
 use shadow::libshadow::fd::check_fds;
+use shadow::libshadow::getdef::{getdef_bool, getdef_num};
 use shadow::libshadow::isexpired::isexpired;
 use shadow::libshadow::myname::get_my_pwent;
 use shadow::libshadow::nscd::nscd_flush_cache;
+use shadow::libshadow::obscure::{obscure, pass_min_len};
+use shadow::libshadow::pam_pass::{do_pam_passwd, do_pam_passwd_non_interactive};
 use shadow::libshadow::prefix_flag::{
     prefix_endpwent, prefix_getpwent, prefix_getpwnam, prefix_getspnam, prefix_setpwent, process_prefix_flag,
 };
 use shadow::libshadow::pwd_init::{pwd_init, pwd_to_spwd};
 use shadow::libshadow::pwio::{pw_close, pw_dbname, pw_locate, pw_lock, pw_open, pw_unlock, pw_update};
 use shadow::libshadow::root_flag::process_root_flag;
+use shadow::libshadow::salt::crypt_make_salt;
 use shadow::libshadow::shadowio::{
     spw_close, spw_dbname, spw_file_present, spw_locate, spw_lock, spw_open, spw_unlock, spw_update,
 };
+use shadow::libshadow::shadowlog::fprinte;
 use shadow::libshadow::shadowlog::{log_set_progname, syslog};
 use shadow::libshadow::sssd::{SSSD_DB_GROUP, SSSD_DB_PASSWD, sssd_flush_cache};
-use shadow::libshadow::stdio::{err, out};
+use shadow::libshadow::stdio::{err, out, puts};
 use shadow::libshadow::time::day_to_str;
 use shadow::libshadow::{defines, gettime};
 use shadow::msg;
@@ -62,6 +68,8 @@ struct St {
     warn: i64,
     inact: i64,
     do_update_age: bool,
+    do_update_pwd: bool,
+    crypt_passwd: Vec<u8>,
     use_pam: bool,
     pw_locked: bool,
     spw_locked: bool,
@@ -183,9 +191,93 @@ impl St {
         self.pw_locked = false;
     }
 
+    /// `new_password()`: check the old password (unless root or there is none), read
+    /// the new one twice, and leave its hash in `crypt_passwd`. 0 on success, -1 not.
+    fn new_password(&mut self, pw: &Passwd) -> i32 {
+        let orig = if !self.amroot && !self.crypt_passwd.is_empty() {
+            let Some(clear) = agetpass(b"Old password: ") else { return -1 };
+            let Some(mut cipher) = pw_encrypt(&clear.0, &self.crypt_passwd) else {
+                fprinte(&msg!(PROG, ": failed to crypt password with previous salt"));
+                syslog(LOG_INFO, &msg!("Failed to crypt password with previous salt of user '", &pw.name, "'"));
+                return -1;
+            };
+            if cipher != self.crypt_passwd {
+                sys::zero(&mut cipher);
+                syslog(LOG_WARN, &msg!("incorrect password for ", &pw.name));
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                err(&msg!("Incorrect password for ", &pw.name, ".\n"));
+                return -1;
+            }
+            sys::zero(&mut cipher);
+            Pass(clear.0[..clear.0.len().min(PASS_MAX)].to_vec())
+        } else {
+            Pass::default()
+        };
+
+        if !self.qflg && !self.sflg {
+            out(&msg!(
+                "Enter the new password (minimum of ",
+                pass_min_len().to_string(),
+                " characters)\nPlease use a combination of upper and lower case letters and numbers.\n"
+            ));
+        }
+
+        let pass = if self.sflg {
+            let Some(cp) = agetpass_stdin() else { return -1 };
+            Pass(cp.0.clone())
+        } else {
+            let mut warned = false;
+            let mut cur = Pass::default();
+            let mut i = getdef_num("PASS_CHANGE_TRIES", 5);
+            while i > 0 {
+                let Some(cp) = agetpass(b"New password: ") else { return -1 };
+                if warned && cur.0 != cp.0 {
+                    warned = false;
+                }
+                cur = Pass(cp.0.clone());
+                if !self.amroot && !obscure(&orig.0, &cur.0) {
+                    puts(b"Try again.");
+                    i -= 1;
+                    continue;
+                }
+                if self.amroot && !warned && getdef_bool("PASS_ALWAYS_WARN") && !obscure(&orig.0, &cur.0) {
+                    puts(b"\nWarning: weak password (enter it again to use it anyway).");
+                    warned = true;
+                    i -= 1;
+                    continue;
+                }
+                let Some(cp) = agetpass(b"Re-enter new password: ") else { return -1 };
+                if cp.0 != cur.0 {
+                    err(b"They don't match; try again.\n");
+                } else {
+                    break;
+                }
+                i -= 1;
+            }
+            if i == 0 {
+                return -1;
+            }
+            cur
+        };
+        drop(orig);
+
+        let salt = crypt_make_salt();
+        let Some(cp) = pw_encrypt(&pass.0, &salt) else {
+            fprinte(&msg!(PROG, ": failed to crypt password with salt '", &salt, "'"));
+            return -1;
+        };
+        drop(pass);
+        // strtcpy_a() into the 256-byte crypt_passwd.
+        self.crypt_passwd = cp[..cp.len().min(255)].to_vec();
+        0
+    }
+
     /// `update_crypt_pw()`.
     fn update_crypt_pw(&mut self, cp: Vec<u8>) -> Vec<u8> {
         let mut cp = cp;
+        if !self.use_pam && self.do_update_pwd {
+            cp = self.crypt_passwd.clone();
+        }
         if self.dflg {
             cp.clear();
         }
@@ -479,19 +571,34 @@ fn main() {
             Err(_) => pwd_to_spwd(&pw),
         };
         if !st.anyflag {
+            // strtcpy_a() into the 256-byte crypt_passwd: cut to 255 bytes.
+            let cp = sp.pwdp.clone().unwrap_or_default();
+            st.crypt_passwd = cp[..cp.len().min(255)].to_vec();
             st.check_password(&pw, &sp);
-            // TODO(phase 2): the password change itself (new_password()).
-            err(&msg!(PROG, ": changing passwords is not implemented yet\n"));
-            sys::exit(E_FAILURE);
+            if !st.qflg {
+                out(&msg!("Changing password for ", &st.name, "\n"));
+            }
+            if st.new_password(&pw) != 0 {
+                err(&msg!("The password for ", &st.name, " is unchanged.\n"));
+                sys::closelog();
+                sys::exit(E_NOPERM);
+            }
+            st.do_update_pwd = true;
+            st.do_update_age = true;
         }
     }
 
     pwd_init();
 
     if !st.anyflag && st.use_pam {
-        // TODO(phase 2): do_pam_passwd() and do_pam_passwd_non_interactive().
-        err(&msg!(PROG, ": changing passwords is not implemented yet\n"));
-        sys::exit(E_FAILURE);
+        if st.sflg {
+            let Some(cp) = agetpass_stdin() else { sys::exit(E_FAILURE) };
+            // QUIRK: the result is ignored; passwd exits 0 even when PAM failed.
+            do_pam_passwd_non_interactive("passwd", &st.name, &cp.0);
+        } else {
+            do_pam_passwd(&st.name, st.qflg, st.kflg);
+        }
+        sys::exit(E_SUCCESS);
     }
     if sys::setuid(0).is_err() {
         err(b"Cannot change ID to root.\n");
@@ -509,7 +616,8 @@ fn main() {
 
     syslog(LOG_INFO, &msg!("password for '", &st.name, "' changed by '", &st.myname, "'"));
     sys::closelog();
-    if !st.qflg {
+    // A password change says nothing here (USE_PAM); the other changes do.
+    if !st.qflg && st.anyflag {
         out(&msg!(PROG, ": password changed.\n"));
     }
     sys::exit(E_SUCCESS);

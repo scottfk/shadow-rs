@@ -28,7 +28,8 @@ section here lists where the port can't or doesn't follow C, and why.
 
 | Severity | Quirk | Where | Test |
 |---|---|---|---|
-| low | "configuration error - cannot parse KEY value: 'VALUE'" has no newline, so whatever comes next on stderr runs into it. | `getdef::parse_error` | (comes with the numeric keys in phase 2) |
+| low | "configuration error - cannot parse KEY value: 'VALUE'" has no newline, so whatever comes next on stderr runs into it. | `getdef::parse_error` | `passwd_prefix_yescrypt_cost_bad` |
+| medium | Built with PAM, the keys PAM handles (`PASS_MIN_LEN`, `OBSCURE_CHECKS_ENAB`, `PASS_CHANGE_TRIES`, `PASS_ALWAYS_WARN`...) are known but never stored: setting them does nothing and says nothing, even for `passwd --prefix`, which doesn't use PAM (so it always allows 5 tries, and checks nothing about the new password). | `getdef::KNOWNDEF_TABLE` | `passwd_prefix_pam_keys` |
 | low | Lines are read 1023 bytes at a time, so the rest of a longer line is parsed as a line of its own (and can set a key). | `getdef::def_load` | `chage_defs_long_line` |
 | low | A value starts after any spaces, tabs and double quotes, and ends at the first double quote: `KEY "a b" c` is `a b`, and `KEY a"b` is `a`. | `getdef::def_load` | `chage_defs_quotes` |
 | low | A `login.defs` that can't be read (a directory, for instance) makes every program exit 1 with nothing on stderr: the error only goes to syslog. | `getdef::def_load` | `chage_defs_dir` |
@@ -53,6 +54,10 @@ section here lists where the port can't or doesn't follow C, and why.
 |---|---|---|---|
 | low | `-n` is in the option string but has no case: `passwd -n 5 user` prints the usage and exits 6. | `passwd::main` | `passwd_usage_lower_n` |
 | low | `passwd -S` prints `-1` for the minimum age whatever the entry has (see above). | `passwd::print_status` | `passwd_status_*` |
+| medium | `passwd -s` (the new password from stdin) exits 0 even when PAM refused the change; only the message on stderr says so. | `passwd::main` | `passwd_stdin_deny` |
+| medium | `passwd --prefix` run by anyone but root reads the new password and then fails: `--prefix` gave up the setuid privileges, and the `setuid(0)` before the update can't work ("Cannot change ID to root."). | `passwd::main` | `passwd_prefix_user`, `passwd_prefix_user_nopass` |
+| low | The password prompts (`readpassphrase()`) return an empty password at end of file, so ^D at both prompts of `passwd --prefix` sets an empty password. | `sys::readpassphrase` | `passwd_prefix_eof` |
+| low | `ENCRYPT_METHOD` is case-sensitive: `sha256` is invalid and gives SHA512, with a message. | `salt::crypt_make_salt` | `passwd_prefix_lowercase` |
 
 ## Where the port doesn't follow C
 
@@ -60,6 +65,6 @@ section here lists where the port can't or doesn't follow C, and why.
   port writes each file with one. The files and the order of the file operations
   (open, lock, link, backup, rename, unlink) are the same, which the tests check with
   strace.
-- **stdout buffering.** The port emulates glibc's (by line on a terminal, by 4096-byte
-  block otherwise, flushed on `exit()` and before running a command), which matches what
-  a terminal or a pipe sees, but not the exact `write()` boundaries of very long output.
+- **Clearing secrets.** C clears passwords with `explicit_bzero()` before freeing
+  them; the port clears its copies with volatile writes when they're dropped. Copies
+  libpam and libcrypt make are theirs to clear, as in C.
