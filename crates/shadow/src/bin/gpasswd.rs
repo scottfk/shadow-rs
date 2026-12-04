@@ -4,6 +4,8 @@
 //! may change a group's password, add or remove a member, remove the password or
 //! restrict the group; only root may set the member and administrator lists.
 
+#![cfg_attr(not(test), no_main)]
+
 use std::sync::Mutex;
 
 use shadow::glibc::{Group, Sgrp};
@@ -446,6 +448,8 @@ fn change_passwd(gr: &mut Group, sg: &mut Sgrp) {
         gr.passwd = Some(cp);
     }
 }
+
+shadow::c_main!(main);
 
 fn main() {
     sanitize_env();

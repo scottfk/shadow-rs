@@ -42,6 +42,12 @@ through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or,
 `--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. Since 2026-12-04 hydra
 runs it (see [below](#how-hydra-uses-it)).
 
+Fixed since (2026-12-04): the programs started through the Rust runtime, which ignores
+SIGPIPE before `main`, so the shell `newgrp` and `sg` start ran with SIGPIPE ignored
+(`yes | head -1` then printed "Broken pipe"). They now start as C does (`c_main!`), and
+the test sandbox no longer passes on the test runner's ignored SIGPIPE, which had hidden
+it.
+
 Everything matches C in about 900 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
 salts come from), the same lock, backup and rewrite steps (checked with strace), and

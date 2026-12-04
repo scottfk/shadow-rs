@@ -4,6 +4,8 @@
 //! Installed setuid root. A user may change the fields `CHFN_RESTRICT` lets them
 //! change, in their own entry; root may change anything.
 
+#![cfg_attr(not(test), no_main)]
+
 use shadow::libshadow::chkname::is_valid_user_name;
 use shadow::libshadow::defines::{BUFSIZ, E_NOPERM, E_SUCCESS, E_USAGE, LOG_ERR, LOG_INFO, LOG_WARN};
 use shadow::libshadow::env::sanitize_env;
@@ -232,6 +234,8 @@ fn seprintf(buf: Option<Vec<u8>>, piece: &[u8]) -> Option<Vec<u8>> {
     b.extend_from_slice(piece);
     Some(b)
 }
+
+shadow::c_main!(main);
 
 fn main() {
     sanitize_env();

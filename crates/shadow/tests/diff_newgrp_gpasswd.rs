@@ -118,6 +118,20 @@ fn sg_user() {
     check(suid(with_proj(Case::new("sg_user_unknown_uid", "sg", &["users", "-c", IDS])), 4242, 4242, &[]));
 }
 
+/// The signal dispositions and the descriptors the shell or command starts with are
+/// the ones the program inherited: nothing ignored by default, SIGPIPE ignored only if
+/// the caller ignored it.
+#[test]
+fn sg_newgrp_inherited_state() {
+    const SIGS: &str = "grep -E '^Sig(Ign|Blk):' /proc/self/status; ls /proc/self/fd";
+    let alice = |c: Case| suid(c, 1000, 1000, &[100, 1050]);
+    check(with_proj(Case::new("sg_signals_root", "sg", &["users", "-c", SIGS])));
+    check(alice(with_proj(Case::new("sg_signals_user", "sg", &["staff", "-c", SIGS]))));
+    check(alice(with_proj(Case::new("sg_signals_pipe_ignored", "sg", &["staff", "-c", SIGS]))).pre("trap '' PIPE"));
+    check(with_proj(Case::new("sg_signals_closed_stdin", "sg", &["users", "-c", SIGS])).closed(0));
+    check(alice(with_proj(Case::new("newgrp_signals_user", "newgrp", &["staff"]))).stdin(SIGS.as_bytes()));
+}
+
 #[test]
 fn newgrp_user() {
     let alice = |c: Case| suid(c, 1000, 1000, &[100, 1050]);

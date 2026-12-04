@@ -7,6 +7,8 @@
 //! Like newuidmap, and unlike the other programs, it neither cleans the environment nor checks the
 //! standard descriptors, as in C.
 
+#![cfg_attr(not(test), no_main)]
+
 use std::os::fd::AsRawFd;
 
 use shadow::glibc::Passwd;
@@ -74,6 +76,8 @@ fn usage() -> ! {
     err(&msg!("usage: ", PROG, " <pid> <gid> <lowergid> <count> [ <gid> <lowergid> <count> ] ... \n"));
     sys::exit(1);
 }
+
+shadow::c_main!(main);
 
 fn main() {
     log_set_progname(PROG);

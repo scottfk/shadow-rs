@@ -3,6 +3,8 @@
 //! Installed setgid `shadow` (so a user can read their own aging with `-l`); only
 //! root may change anything.
 
+#![cfg_attr(not(test), no_main)]
+
 use shadow::glibc::{Passwd, Spwd};
 use shadow::libshadow::atoi::a2sl;
 use shadow::libshadow::defines::*;
@@ -394,6 +396,8 @@ fn get_defaults(st: &mut State, sp: Option<&Spwd>) {
         st.expdate = exp;
     }
 }
+
+shadow::c_main!(main);
 
 fn main() {
     sanitize_env();

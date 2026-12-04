@@ -3,6 +3,8 @@
 //! Installed setuid root. A user may change their own shell, to one listed in
 //! `/etc/shells`, if their current shell is listed too; root may change any.
 
+#![cfg_attr(not(test), no_main)]
+
 use shadow::libshadow::chkname::is_valid_user_name;
 use shadow::libshadow::defines::{BUFSIZ, E_SUCCESS, E_USAGE, LOG_ERR, LOG_INFO, LOG_WARN};
 use shadow::libshadow::env::sanitize_env;
@@ -117,6 +119,8 @@ fn shell_is_listed(sh: &[u8]) -> bool {
 fn is_restricted_shell(sh: &[u8]) -> bool {
     !shell_is_listed(sh)
 }
+
+shadow::c_main!(main);
 
 fn main() {
     sanitize_env();
