@@ -296,6 +296,12 @@ impl ChunkReader {
         ChunkReader { fd, buf: Vec::new(), pos: 0, eof: false, error: false, errno: 0 }
     }
 
+    /// The descriptor back, for what comes after the reading (commonio keeps the file
+    /// open, as C keeps its `FILE`).
+    pub fn into_fd(self) -> std::os::fd::OwnedFd {
+        self.fd
+    }
+
     fn fill(&mut self) -> bool {
         use std::os::fd::AsRawFd;
         if self.eof || self.error {

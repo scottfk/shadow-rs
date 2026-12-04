@@ -63,7 +63,7 @@ fn find_matching_group(name: &[u8], gr: Gr) -> Option<Gr> {
 /// `check_perms()`: ask for the group password if the user needs one.
 fn check_perms(grp: &Gr, pwd: &mut Passwd, groupname: &[u8], prog: &str) {
     let mut needspasswd = grp.gid != pwd.gid && !is_on_list(&grp.mem, &pwd.name);
-    if let Ok(sp) = sys::getspnam(&pwd.name) {
+    if let Some(sp) = sys::xgetspnam(&pwd.name) {
         pwd.passwd = sp.pwdp;
     }
     let gr_passwd = grp.passwd.clone().unwrap_or_default();
@@ -250,7 +250,7 @@ fn main() {
         }
         group = a.clone();
     } else {
-        match sys::getgrgid(pwd.gid) {
+        match sys::xgetgrgid(pwd.gid) {
             None => {
                 err(&msg!(prog, ": GID '", pwd.gid.to_string(), "' does not exist\n"));
                 syslog(LOG_CRIT, &msg!("GID '", pwd.gid.to_string(), "' does not exist"));
@@ -274,7 +274,7 @@ fn main() {
     if !is_member {
         grp = match find_matching_group(&name, grp) {
             Some(g) => g,
-            None => sys::getgrnam(&group).expect("the group was there a moment ago"),
+            None => sys::xgetgrnam(&group).expect("the group was there a moment ago"),
         };
     }
     if let Some((passwd, mem)) = sys::getsgnam(&group) {

@@ -62,12 +62,6 @@ unsafe extern "C" {
         buflen: libc::size_t,
         spbufp: *mut *mut CSpwd,
     ) -> c_int;
-    fn getpwent_r(
-        pwbuf: *mut libc::passwd,
-        buf: *mut c_char,
-        buflen: libc::size_t,
-        pwbufp: *mut *mut libc::passwd,
-    ) -> c_int;
     fn setpwent();
     fn endpwent();
 }
@@ -682,40 +676,73 @@ pub fn getpwuid(uid: uid_t) -> Result<Option<Pw>, c_int> {
     })
 }
 
-/// `getspnam(name)` (glibc's non-reentrant wrapper, which grows its buffer the same
-/// way), and errno when it returns NULL.
+/// # Safety
+///
+/// `s` points to a filled-in `struct spwd`.
+unsafe fn sp_from(s: &CSpwd) -> Sp {
+    // SAFETY: the fields are null or strings, per the caller.
+    unsafe {
+        Sp {
+            namp: bytes(s.sp_namp).unwrap_or_default(),
+            pwdp: bytes(s.sp_pwdp),
+            lstchg: s.sp_lstchg,
+            min: s.sp_min,
+            max: s.sp_max,
+            warn: s.sp_warn,
+            inact: s.sp_inact,
+            expire: s.sp_expire,
+            flag: s.sp_flag,
+        }
+    }
+}
+
+/// glibc's own `getspnam(name)` (its buffer, grown by doubling, kept between
+/// calls): the entry, or errno.
 pub fn getspnam(name: &[u8]) -> Result<Sp, c_int> {
+    unsafe extern "C" {
+        fn getspnam(name: *const c_char) -> *mut CSpwd;
+    }
     let n = cstring(name);
-    let mut len: usize = 1024;
-    loop {
-        let mut buf = vec![0u8; len];
+    set_errno(0);
+    // SAFETY: n is a valid C string; the result is glibc's static entry, copied.
+    unsafe {
+        let p = getspnam(n.as_ptr());
+        if p.is_null() { Err(errno()) } else { Ok(sp_from(&*p)) }
+    }
+}
+
+/// `xgetspnam()`: `getspnam_r()` through [`grow`].
+pub fn xgetspnam(name: &[u8]) -> Option<Sp> {
+    let n = cstring(name);
+    grow(|buf, len| {
         let mut sp = std::mem::MaybeUninit::<CSpwd>::zeroed();
         let mut res: *mut CSpwd = std::ptr::null_mut();
         // SAFETY: all pointers are valid for the call; buf has len bytes.
-        let st = unsafe { getspnam_r(n.as_ptr(), sp.as_mut_ptr(), buf.as_mut_ptr().cast(), len, &mut res) };
-        if st == libc::ERANGE {
-            len += 1024;
-            continue;
-        }
-        if res.is_null() {
-            return Err(if st == 0 { 0 } else { st });
-        }
-        // SAFETY: res points to sp, filled in, with strings in buf.
-        let s = unsafe { &*res };
-        // SAFETY: the fields are null or strings in buf.
-        return Ok(unsafe {
-            Sp {
-                namp: bytes(s.sp_namp).unwrap_or_default(),
-                pwdp: bytes(s.sp_pwdp),
-                lstchg: s.sp_lstchg,
-                min: s.sp_min,
-                max: s.sp_max,
-                warn: s.sp_warn,
-                inact: s.sp_inact,
-                expire: s.sp_expire,
-                flag: s.sp_flag,
-            }
-        });
+        let st = unsafe { getspnam_r(n.as_ptr(), sp.as_mut_ptr(), buf, len, &mut res) };
+        // SAFETY: when res is set it points to sp, filled in.
+        let got = (st == 0 && !res.is_null()).then(|| unsafe { sp_from(&*res) });
+        (st, got)
+    })
+    .ok()
+    .flatten()
+}
+
+/// glibc's own `getpwnam(name)`.
+pub fn getpwnam_s(name: &[u8]) -> Option<Pw> {
+    let n = cstring(name);
+    // SAFETY: n is a valid C string; the result is glibc's static entry, copied.
+    unsafe {
+        let p = libc::getpwnam(n.as_ptr());
+        if p.is_null() { None } else { Some(pw_from(&*p)) }
+    }
+}
+
+/// glibc's own `getpwuid(uid)`.
+pub fn getpwuid_s(uid: uid_t) -> Option<Pw> {
+    // SAFETY: the result is glibc's static entry, copied.
+    unsafe {
+        let p = libc::getpwuid(uid);
+        if p.is_null() { None } else { Some(pw_from(&*p)) }
     }
 }
 
@@ -731,25 +758,12 @@ pub fn endpwent_() {
     unsafe { endpwent() };
 }
 
-/// `getpwent()`: glibc's wrapper grows its buffer on `ERANGE` and returns NULL on
-/// anything else.
+/// glibc's own `getpwent()`.
 pub fn getpwent_() -> Option<Pw> {
-    let mut len: usize = 1024;
-    loop {
-        let mut buf = vec![0u8; len];
-        let mut pw = std::mem::MaybeUninit::<libc::passwd>::zeroed();
-        let mut res: *mut libc::passwd = std::ptr::null_mut();
-        // SAFETY: all pointers are valid for the call; buf has len bytes.
-        let st = unsafe { getpwent_r(pw.as_mut_ptr(), buf.as_mut_ptr().cast(), len, &mut res) };
-        if st == libc::ERANGE {
-            len += 1024;
-            continue;
-        }
-        if st != 0 || res.is_null() {
-            return None;
-        }
-        // SAFETY: res points to pw, filled in.
-        return Some(unsafe { pw_from(&*res) });
+    // SAFETY: the result is glibc's static entry, copied.
+    unsafe {
+        let p = libc::getpwent();
+        if p.is_null() { None } else { Some(pw_from(&*p)) }
     }
 }
 
@@ -1353,8 +1367,8 @@ unsafe fn gr_from(g: &libc::group) -> Gr {
     }
 }
 
-/// `getgrnam(name)` (through `getgrnam_r()`, growing the buffer).
-pub fn getgrnam(name: &[u8]) -> Option<Gr> {
+/// `xgetgrnam(name)`: `getgrnam_r()` through [`grow`].
+pub fn xgetgrnam(name: &[u8]) -> Option<Gr> {
     let n = cstring(name);
     grow(|buf, len| {
         let mut g = std::mem::MaybeUninit::<libc::group>::zeroed();
@@ -1369,8 +1383,8 @@ pub fn getgrnam(name: &[u8]) -> Option<Gr> {
     .flatten()
 }
 
-/// `getgrgid(gid)`.
-pub fn getgrgid(gid: gid_t) -> Option<Gr> {
+/// `xgetgrgid(gid)`: `getgrgid_r()` through [`grow`].
+pub fn xgetgrgid(gid: gid_t) -> Option<Gr> {
     grow(|buf, len| {
         let mut g = std::mem::MaybeUninit::<libc::group>::zeroed();
         let mut res: *mut libc::group = std::ptr::null_mut();
@@ -1382,6 +1396,25 @@ pub fn getgrgid(gid: gid_t) -> Option<Gr> {
     })
     .ok()
     .flatten()
+}
+
+/// glibc's own `getgrnam(name)`.
+pub fn getgrnam(name: &[u8]) -> Option<Gr> {
+    let n = cstring(name);
+    // SAFETY: n is a valid C string; the result is glibc's static entry, copied.
+    unsafe {
+        let g = libc::getgrnam(n.as_ptr());
+        if g.is_null() { None } else { Some(gr_from(&*g)) }
+    }
+}
+
+/// glibc's own `getgrgid(gid)`.
+pub fn getgrgid(gid: gid_t) -> Option<Gr> {
+    // SAFETY: the result is glibc's static entry, copied.
+    unsafe {
+        let g = libc::getgrgid(gid);
+        if g.is_null() { None } else { Some(gr_from(&*g)) }
+    }
 }
 
 /// `setgrent()`, then every `getgrent()`, then `endgrent()`.

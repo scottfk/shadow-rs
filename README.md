@@ -33,14 +33,13 @@ the part of shadow where memory safety matters most.
 
 ## Status
 
-Phases 1 to 4 and 5a are done (PRs #2 to #6): the account files, `login.defs`,
-`--root` and `--prefix`, and all eight programs: `chage`, `passwd`, `chsh`, `chfn`,
-`newgrp`/`sg`, `gpasswd`, `newuidmap` and `newgidmap`. `passwd` changes passwords
+Phases 1 to 5 are done (PRs #2 to #7): the account files, `login.defs`, `--root` and
+`--prefix`, all eight programs (`chage`, `passwd`, `chsh`, `chfn`, `newgrp`/`sg`,
+`gpasswd`, `newuidmap` and `newgidmap`), and a hostile-input pass over them. `passwd` changes passwords
 through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or, with
-`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. The hostile-input pass
-over all eight (5b) is next, then packaging.
+`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. Packaging is next.
 
-Everything matches C in about 600 differential cases: the same output, exit status,
+Everything matches C in about 900 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
 salts come from), the same lock, backup and rewrite steps (checked with strace), and
 the same terminal session for the interactive cases, run on a pseudo-terminal against
@@ -157,10 +156,19 @@ Two tiers, as in the earlier ports:
      (`tests/tools/nsholder.c`), comparing the maps the kernel then shows; the ranges
      lie inside the sandbox's own ids, so the kernel grants what the program decides.
      Settled: no VM needed for this either.
-   - **5b:** hostile input over all eight programs (long and malformed fields, colons
-     and newlines where they don't belong, huge files, lock races, signals in the
-     middle of a rewrite, a full disk, symlinked account files, closed standard
-     descriptors, hostile environments).
+   - **5b (done, PR #7):** hostile input over all eight programs
+     (`tests/diff_hostile.rs`): CRLF, empty, garbage, NUL-ridden, huge (20,000 users,
+     5,000 members, 40 KB fields) and malformed account files; symlinks, directories
+     and hard links where the files, their locks, `<file>.<pid>` and the backups go;
+     hostile environments for the setuid runs (`LD_*`, locales with slashes, 100 KB
+     variables); each standard descriptor closed; `ulimit -f` and `-n`; a full disk;
+     100 KB and malformed arguments; and hostile terminal input. Fixed in the port: it
+     used one descriptor more than C to read a file (so a low `ulimit -n` failed one
+     step earlier), and grew its buffers differently from glibc's own `getspnam()`,
+     `getpwnam()` and friends (so a long entry made C read the file more times); the
+     programs now call glibc's non-reentrant functions where C does, and C's `x*`
+     wrappers' loop where C uses those. Found in C: a symlink at `<file>.<pid>` is
+     followed (QUIRKS.md).
 6. **Packaging:** a Gentoo ebuild that installs the eight Rust programs over C's and
    leaves the rest of shadow as C builds it, a rehearsal on the test VM, then hydra.
 

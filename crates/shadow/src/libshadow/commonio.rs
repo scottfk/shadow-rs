@@ -455,14 +455,7 @@ impl<T: Entry> CommonioDb<T> {
                 return 0;
             }
         };
-        let dup = match fd.try_clone() {
-            Ok(d) => d,
-            Err(e) => {
-                set_errno_from(&e);
-                return 0;
-            }
-        };
-        let mut reader = ChunkReader::new(dup);
+        let mut reader = ChunkReader::new(fd);
         while let Some(buf) = reader.getline() {
             // stpsep(buf, "\n"): the newline has to come before any NUL.
             let Some(nl) = buf.iter().position(|&c| c == b'\n' || c == 0).filter(|&p| buf[p] == b'\n') else {
@@ -480,7 +473,7 @@ impl<T: Entry> CommonioDb<T> {
             sys::set_errno(reader.errno);
             return 0;
         }
-        self.fp = Some(fd);
+        self.fp = Some(reader.into_fd());
         if let Some(hook) = self.open_hook
             && !hook(self)
         {

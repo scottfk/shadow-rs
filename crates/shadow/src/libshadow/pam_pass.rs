@@ -97,7 +97,7 @@ pub fn do_pam_passwd_non_interactive(pam_service: &str, username: &[u8], passwor
 /// libpam_misc's conversation; exits 1 when either fails.
 pub fn check_perms_pam(prog: &str) {
     const E_NOPERM: i32 = 1;
-    let pampw = sys::getpwuid(sys::getuid()).ok().flatten();
+    let pampw = sys::getpwuid_s(sys::getuid());
     let Some(pampw) = pampw else {
         crate::libshadow::stdio::err(&msg!(prog, ": Cannot determine your user name.\n"));
         sys::exit(E_NOPERM);

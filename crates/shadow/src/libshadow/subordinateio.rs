@@ -106,8 +106,8 @@ pub fn close(w: Which) -> i32 {
 /// `getpw_uid_or_nam()`: a number is a uid, anything else a name.
 fn getpw_uid_or_nam(u: &[u8]) -> Option<u32> {
     match get_uid(u) {
-        Ok(uid) => sys::getpwuid(uid).ok().flatten().map(|p| p.uid),
-        Err(_) => sys::getpwnam(u).ok().flatten().map(|p| p.uid),
+        Ok(uid) => sys::getpwuid_s(uid).map(|p| p.uid),
+        Err(_) => sys::getpwnam_s(u).map(|p| p.uid),
     }
 }
 

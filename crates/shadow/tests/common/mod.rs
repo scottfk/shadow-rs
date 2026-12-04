@@ -178,6 +178,12 @@ pub struct Case {
     pub pty: Option<Vec<String>>,
     /// Compare password hashes in the account files as `$HASH` (setuid runs).
     pub mask_hashes: bool,
+    /// Shell commands run in the program's subshell just before it (`ulimit -f 1`).
+    pub pre: Vec<String>,
+    /// Standard descriptors the program starts with closed (0, 1, 2).
+    pub closed: Vec<u32>,
+    /// Fill `/etc` (a small tmpfs then) so that no more than this many bytes are free.
+    pub etc_free: Option<u64>,
     /// Start an `nsholder` as this uid:gid first; `@HOLDER@` in the arguments is its
     /// pid, and what it saw of its namespace afterward is compared.
     pub holder: Option<(u32, u32)>,
@@ -201,7 +207,28 @@ impl Case {
             pty: None,
             mask_hashes: false,
             holder: None,
+            pre: Vec::new(),
+            closed: Vec::new(),
+            etc_free: None,
         }
+    }
+
+    /// A shell command run just before the program, in its subshell.
+    pub fn pre(mut self, cmd: &str) -> Case {
+        self.pre.push(cmd.to_string());
+        self
+    }
+
+    /// Start the program with this standard descriptor closed.
+    pub fn closed(mut self, fd: u32) -> Case {
+        self.closed.push(fd);
+        self
+    }
+
+    /// Leave only about `bytes` free in `/etc`.
+    pub fn etc_free(mut self, bytes: u64) -> Case {
+        self.etc_free = Some(bytes);
+        self
     }
 
     /// Replace the arguments.
@@ -539,7 +566,15 @@ HPID=$(cat "$R/out/hold/pid")
 "#
         ));
     }
-    let trace = !case.privileged();
+    if let Some(free) = case.etc_free {
+        // Fill /etc: a filler file that takes all but `free` bytes (tmpfs allocates
+        // in pages).
+        s.push_str(&format!(
+            "avail=$(df -B1 --output=avail /etc | tail -1); fill=$((avail - {free})); [ $fill -gt 0 ] && head -c $fill /dev/zero >/etc/zz-filler 2>/dev/null; true\n"
+        ));
+    }
+    // Limits set for the program would apply to strace's own log too.
+    let trace = !case.privileged() && case.pre.is_empty();
     let mut cmd = String::new();
     if trace {
         cmd.push_str("strace -f -qq -y -s 4096 -e trace=write,open,openat,link,linkat,unlink,unlinkat,rename,renameat,renameat2,fchmod,fchown,chmod,chown,utime,utimes,utimensat,mkdir -o \"$R/out/strace\" ");
@@ -557,8 +592,10 @@ HPID=$(cat "$R/out/hold/pid")
     } else {
         cmd = format!("env -i {} {}", env.join(" "), cmd);
     }
+    let pre: String = case.pre.iter().map(|p| format!("{p}; ")).collect();
+    let closed: String = case.closed.iter().map(|f| format!(" {f}>&-")).collect();
     s.push_str(&format!(
-        r#"(cd / && {cmd}"$R/x/{prog}" {args}) <"$R/stdin" >"$R/out/stdout" 2>"$R/out/stderr"
+        r#"(cd / && {pre}{cmd}"$R/x/{prog}" {args}{closed}) <"$R/stdin" >"$R/out/stdout" 2>"$R/out/stderr"
 echo "exit $?" >"$R/out/status"
 [ -n "${{HOLDER:-}}" ] && kill -USR1 "$HPID" && wait "$HOLDER"
 "#,
