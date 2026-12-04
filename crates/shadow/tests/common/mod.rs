@@ -61,6 +61,8 @@ pub fn rust_binary(prog: &str) -> PathBuf {
     let p = match prog {
         "chage" => env!("CARGO_BIN_EXE_chage"),
         "passwd" => env!("CARGO_BIN_EXE_passwd"),
+        "chsh" => env!("CARGO_BIN_EXE_chsh"),
+        "chfn" => env!("CARGO_BIN_EXE_chfn"),
         p => panic!("unknown program {p}"),
     };
     PathBuf::from(p)

@@ -59,6 +59,15 @@ section here lists where the port can't or doesn't follow C, and why.
 | low | The password prompts (`readpassphrase()`) return an empty password at end of file, so ^D at both prompts of `passwd --prefix` sets an empty password. | `sys::readpassphrase` | `passwd_prefix_eof` |
 | low | `ENCRYPT_METHOD` is case-sensitive: `sha256` is invalid and gives SHA512, with a message. | `salt::crypt_make_salt` | `passwd_prefix_lowercase` |
 
+## chsh and chfn (src/chsh.c, src/chfn.c)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | Without `/etc/shells`, the shells glibc's `getusershell()` falls back on (`/bin/sh`, `/bin/csh`) are the listed ones, whether they exist or not. | `chsh::shell_is_listed` | `chsh_shells_missing` |
+| low | `-R`/`--root` chroots before PAM starts, so the PAM modules (and `/etc/pam.d`) have to be in the new root too; otherwise it's "PAM: Critical error - immediate abort". | `chsh::main`, `chfn::main` | `chsh_chroot` |
+| low | The new GECOS field has to fit in 79 bytes ("fields too long"), though `-o` alone may be 80. | `chfn::seprintf` | `chfn_root_exactly_79`, `chfn_root_exactly_80`, `chfn_root_other_80` |
+| low | Non-ASCII bytes are allowed, with a warning, in the full name, the room and the other field, but not in the phone numbers, and not in a shell. | `chfn::check_fields`, `chsh::main` | `chfn_root_non_ascii_*`, `chsh_root_non_ascii` |
+
 ## Where the port doesn't follow C
 
 - **Write sizes.** C writes the account files through stdio, in 4096-byte `write()`s; the
