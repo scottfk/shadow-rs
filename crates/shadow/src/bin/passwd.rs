@@ -3,6 +3,8 @@
 //! Installed setuid root. The password itself is changed through PAM, or with
 //! `--prefix` directly, hashed with libcrypt.
 
+#![cfg_attr(not(test), no_main)]
+
 use shadow::glibc::{Passwd, Spwd};
 use shadow::libshadow::agetpass::{PASS_MAX, Pass, agetpass, agetpass_stdin};
 use shadow::libshadow::atoi::a2sl;
@@ -387,6 +389,8 @@ fn print_status(pw: &Passwd) {
         err(&msg!(PROG, ": malformed password data obtained for user ", &pw.name, "\n"));
     }
 }
+
+shadow::c_main!(main);
 
 fn main() {
     sanitize_env();

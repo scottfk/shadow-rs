@@ -444,6 +444,10 @@ fn spawn_in_sandbox(binds: &[(CString, CString)], script: &str, stdio: [c_int; 3
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     libc::_exit(129);
                 }
+                // The test runner ignores SIGPIPE, and a raw exec would pass that on
+                // to everything in the sandbox (and hide a program that ignores it
+                // where C doesn't). Start pid 1 the way a login session would.
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
                 for (i, fd) in stdio.iter().enumerate() {
                     libc::dup2(*fd, i as c_int);
                 }

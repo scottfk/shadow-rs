@@ -5,6 +5,8 @@
 //! decides which. A member of the group (or of a group with the same gid), or root,
 //! gets in; anyone else needs the group's password.
 
+#![cfg_attr(not(test), no_main)]
+
 use shadow::glibc::Passwd;
 use shadow::libshadow::agetpass::agetpass;
 use shadow::libshadow::chkname::is_valid_group_name;
@@ -189,6 +191,8 @@ fn shell(file: &[u8], arg: Option<&[u8]>, envp: &[Vec<u8>]) -> i32 {
     sys::perror(&msg);
     e
 }
+
+shadow::c_main!(main);
 
 fn main() {
     check_fds();
