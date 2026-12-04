@@ -33,9 +33,21 @@ the part of shadow where memory safety matters most.
 
 ## Status
 
-Just started (2026-12-04): this PR has the project docs and the reference build. The plan
-and its status live in the [roadmap](#roadmap) below, which is updated as each step
-lands.
+Phase 1 is done (PR #2): the account files, `login.defs`, `--root` and `--prefix`, all
+of `chage` (listing, the option-driven changes and the interactive prompts), and the
+parts of `passwd` that don't change a password: the status reports (`-S`, `-Sa`) and
+root's `-l`, `-u`, `-d`, `-e`, `-x`, `-w` and `-i`. Changing a password (through PAM, or
+libcrypt with `--prefix`) comes with phase 2; until then `passwd` says it can't.
+
+Everything matches C in about 220 differential cases: the same output, exit status,
+syslog lines and account files, and the same lock, backup and rewrite steps on them
+(checked with strace), including runs as other users with the programs installed
+setuid and setgid. Porting turned up two memory-safety bugs in C shadow (a heap
+use-after-free in `chage`, and a null dereference behind `passwd --prefix -S +`); the
+port doesn't reproduce them ([SECURITY.md](SECURITY.md#fixed-in-the-port)).
+
+The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
+step lands.
 
 The reference is the `shadow-4.20.4` release tarball (Gentoo applies no source patches
 to it), built as `sys-apps/shadow-4.20.4` builds it
@@ -62,15 +74,21 @@ follows upstream's `lib/`:
 
 | Path | What |
 |---|---|
-| `crates/shadow/src/lib/` | `lib/`: `commonio.c` and the `pwio`/`shadowio`/`groupio`/`sgroupio`/`subordinateio` tables, `getdef.c` (`login.defs`), `salt.c` and `encrypt.c`, `pam_pass.c`, `obscure.c`, `chkname.c`, `fields.c`, `isexpired.c`, `nscd.c` and `sssd.c`, `prefix_flag.c` and `root_flag.c`, `idmapping.c`, `agetpass.c`, `shadowlog.c`, and the string and number helpers they use |
+| `crates/shadow/src/libshadow/` | `lib/`: `commonio.c` and the `pwio`/`shadowio`/`groupio`/`sgroupio` tables, `getdef.c` (`login.defs`), `prefix_flag.c` and `root_flag.c`, `chkname.c`, `fields.c`, `isexpired.c`, `nscd.c`, `sssd.c` and `spawn.c`, `env.c` and `fd.c`, `shadowlog.c`, and the number, string and date helpers they use; later `salt.c`, `encrypt.c`, `pam_pass.c`, `obscure.c`, `idmapping.c` and `agetpass.c` |
+| `crates/shadow/src/glibc.rs` | the parts of glibc 2.44 that read and write the account files, which C shadow calls on `FILE` streams: `putpwent()`, `putspent()`, `putgrent()`, `putsgent()`, `sgetspent()`, `sgetsgent()`, and the `fget*ent()` reading of `--prefix` |
 | `crates/shadow/src/bin/` | `src/`: `passwd.c`, `chsh.c`, `chfn.c`, `newgrp.c`, `gpasswd.c`, `newuidmap.c`, `newgidmap.c`, `chage.c` |
-| `crates/shadow/src/sys/` | the FFI and syscalls: libpam, libcrypt, `setuid`-family calls, `/proc/<pid>/uid_map` |
+| `crates/shadow/src/sys.rs` | every call into C: glibc's `getopt_long()`, `lckpwdf()`, NSS lookups, `strtoimax()`, the time functions and syslog; later libpam and libcrypt |
 | `crates/shadow/tests/` | differential tests and the harness |
 | `contrib/gentoo/` | packaging |
 | `tools/` | the reference build and the checks run on the test VM |
 
-The `pam` module is written so util-linux's `su` can reuse it later (as a git dependency,
-the way rpcbind-rs's `tirpc` crate went to nfs-utils-rs and autofs-rs).
+glibc is called where C calls it for what isn't the files' format: option parsing (and
+its messages), NSS lookups, the `/etc/.pwd.lock` lock, and dates in the locale. What C
+shadow writes and reads through `FILE` streams is ported, so the files come out byte for
+byte the same.
+
+The `pam` module will be written so util-linux's `su` can reuse it later (as a git
+dependency, the way rpcbind-rs's `tirpc` crate went to nfs-utils-rs and autofs-rs).
 
 ## Testing
 
@@ -78,36 +96,34 @@ Two tiers, as in the earlier ports:
 
 - **Unprivileged, on the host:** each case runs the C build and then the port in a
   private user, mount and pid namespace where the caller is mapped to root, with its own
-  `/etc` (passwd, shadow, group, gshadow, subuid, subgid, `login.defs`, `shells`, and
+  `/etc` (the fixtures in `crates/shadow/tests/fixtures`, or the case's own files; later
   `pam.d` stacks built from [pam_wrapper](https://cwrap.org/pam_wrapper.html)'s test
-  modules, so no real passwords are involved). Answers to prompts come through a pty.
-  The comparison covers stdout, stderr, what was written to the terminal, the exit
-  status, syslog lines, the account files afterward (contents, modes, owners, backups),
-  and the order of the lock, link, rename and unlink calls on them. This covers almost
-  everything for root callers, which is most of each program.
-- **As root, on a test VM:** the programs are installed setuid (or setgid `shadow`) and run
-  by unprivileged users, for what only shows across a real privilege boundary: which user
-  may change what, `newgrp` with group passwords, `newuidmap`/`newgidmap` against real
-  child user namespaces, and how they clean the environment and descriptors they were
-  started with.
-
-The host tier sets up its namespaces with `newuidmap` and `newgidmap`, two of the
-programs being ported. They come from the installed shadow, whichever build that is, so
-once hydra runs the port, the harness runs on it.
+  modules, so no real passwords are involved). The program is installed with the case's
+  owner and mode (setuid and setgid copies work in the namespace) and run as root or,
+  through a small `runas` helper, as another user. The comparison covers stdout,
+  stderr, the exit status, syslog lines, the account files afterward (contents, modes,
+  owners, backups and lock files), and, for runs that aren't setuid, the file
+  operations on them as strace sees them. Where the port fixes a C memory-safety bug,
+  the case checks that C still shows it and that the port does what C meant to.
+- **As root, on a test VM:** if a later phase needs it (see the open questions).
 
 ## Roadmap
 
-1. **Groundwork and the account files:** the workspace; the harness; `getdef.c` (every
-   `login.defs` key, with C's warnings for unknown keys and bad values); the account file
-   tables and `commonio.c` (locking, the lock file's pid check, backups, the rewrite, the
-   `nscd`/`sssd` flushes); `--root` and `--prefix`; and the read-only paths that exercise
-   them (`chage -l`, `passwd -S` and `-Sa`).
-2. **PAM, crypt and `passwd`:** the PAM conversation (through pam_wrapper in tests), the
-   libcrypt calls and `salt.c` (every `ENCRYPT_METHOD` and its rounds), and all of
-   `passwd`: `-l`/`-u`/`-d`/`-e`, `-n`/`-x`/`-w`/`-i`, `-k`, `-q`, `-r`, `-S` and `-a`, and
-   the password change itself.
-3. **`chsh`, `chfn` and `chage`:** `/etc/shells` and the shell checks, `chfn`'s field
-   validation and `CHFN_RESTRICT`, and all of `chage` (interactive and by option).
+1. **Groundwork and the account files (done, PR #2):** the workspace; the harness;
+   `getdef.c` (every `login.defs` key, with C's messages for unknown keys); the account
+   file tables and `commonio.c` (locking with `lckpwdf()` and the lock files, stale and
+   live locks, backups, the rewrite, the `nscd`/`sssd` flushes), with glibc's readers
+   and writers for them; `--root` and `--prefix`; all of `chage` (moved here from phase
+   3, since it exercises every part of commonio); and `passwd -S`, `-Sa` and root's
+   `-l`, `-u`, `-d`, `-e`, `-x`, `-w`, `-i` (moved here from phase 2: none of them
+   touches a password). Found: the two C bugs in SECURITY.md, and that 4.20 empties the
+   minimum-age field of every shadow entry it rewrites (QUIRKS.md).
+2. **PAM, crypt and the password change:** the PAM conversation (through pam_wrapper in
+   tests), the libcrypt calls and `salt.c` (every `ENCRYPT_METHOD` and its rounds), and
+   the rest of `passwd`: the change itself through PAM (`-k`, `-q`, `-s`) and, with
+   `--prefix`, through `new_password()` and libcrypt.
+3. **`chsh` and `chfn`:** `/etc/shells` and the shell checks, `chfn`'s field validation
+   and `CHFN_RESTRICT`, and their PAM checks.
 4. **`newgrp`/`sg` and `gpasswd`:** group membership and group passwords, `gshadow`
    administrators and members, `sg`'s command handling, and the shell `newgrp` starts.
 5. **`newuidmap`/`newgidmap` and hostile input:** the subordinate id ranges, the map
@@ -123,8 +139,11 @@ Open questions, to settle in the phase where they come up:
 - Whether `chage`, which links the same code as the others, should share their binary
   (one multi-call binary dispatching on `argv[0]`) or stay separate. The plan is
   separate binaries, as C has, sharing the library crate.
-- How the root tier drives the VM: the plan is the autofs-rs approach (the host builds
-  both, copies the binaries and a case runner over ssh, and compares there).
+- Whether the root tier on a VM is still needed: settled for phase 1 (no). Setuid and
+  setgid programs work in the host tier's user namespace (the build directory isn't
+  mounted `nosuid`, and the files' owner is mapped), so runs as other users through
+  real setuid copies are tested there. What needs real root (PAM's own stacks, the
+  kernel's id maps for other users' namespaces) is settled in phases 2 and 5.
 
 Not planned: the other shadow programs (`useradd` and the rest, `vipw`, `login`, `su`,
 `newusers`, `chpasswd`, `pwck`, `grpck`, `faillog`, `lastlog`, `getsubids`) and

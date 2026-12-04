@@ -1,0 +1,10 @@
+root:x:0:root
+bin:x:1:root,bin,daemon
+daemon:x:2:root,bin,daemon
+shadow:x:42:
+users:x:100:alice,bob
+alice:x:1000:
+bob:x:1001:
+carol:x:1002:
+staff:x:1050:alice,carol
+nogroup:x:65534:

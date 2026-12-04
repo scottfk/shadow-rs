@@ -49,9 +49,11 @@ the README describes it as it grows.
 
 You need Rust 1.88 or newer (edition 2024). For the tests you also need a C compiler and
 the PAM and libxcrypt headers to build upstream shadow, pam_wrapper (for the PAM stacks
-the tests use), unprivileged user namespaces, and a subordinate id range of at least
-65536 for your user in `/etc/subuid` and `/etc/subgid`. The tests that need a real
-setuid install run on a test VM; the README says how.
+the tests use), strace, unprivileged user namespaces, a subordinate id range of at least
+65536 for your user in `/etc/subuid` and `/etc/subgid`, and the checkout on a file
+system that isn't mounted `nosuid` (the tests install setuid and setgid copies of the
+programs inside their user namespace). The `en_US.UTF-8` and `en_GB.UTF-8` locales are
+used for the date formats.
 
 ```sh
 make                # release build

@@ -1,0 +1,831 @@
+//! Every call into C: libc and glibc (NSS lookups, `getopt_long()`, `lckpwdf()`,
+//! `strtoimax()`, time conversions, syslog), and later libpam and libcrypt. The rest of
+//! the crate is safe code on top of these wrappers.
+//!
+//! The port calls glibc where C shadow calls glibc, so the behavior that comes from
+//! glibc (option parsing and its messages, NSS lookups, the `/etc/.pwd.lock` lock, date
+//! parsing and formatting in the locale) is glibc's own. What glibc does with the
+//! account *files* that shadow writes through `FILE` streams (`putpwent()`,
+//! `sgetspent()` and so on) is ported instead, in [`crate::glibc`].
+
+#![allow(clippy::missing_safety_doc)]
+
+use std::ffi::{CStr, CString, c_char, c_int, c_long};
+use std::io;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+
+pub use libc::{gid_t, mode_t, pid_t, uid_t};
+
+/// `struct spwd`, as glibc's `<shadow.h>` has it.
+#[repr(C)]
+struct CSpwd {
+    sp_namp: *mut c_char,
+    sp_pwdp: *mut c_char,
+    sp_lstchg: c_long,
+    sp_min: c_long,
+    sp_max: c_long,
+    sp_warn: c_long,
+    sp_inact: c_long,
+    sp_expire: c_long,
+    sp_flag: libc::c_ulong,
+}
+
+/// `struct option` for `getopt_long()`.
+#[repr(C)]
+#[derive(Debug)]
+struct COption {
+    name: *const c_char,
+    has_arg: c_int,
+    flag: *mut c_int,
+    val: c_int,
+}
+
+unsafe extern "C" {
+    static mut environ: *mut *mut c_char;
+    static mut optind: c_int;
+    static mut optarg: *mut c_char;
+    fn getopt_long(
+        argc: c_int,
+        argv: *const *mut c_char,
+        optstring: *const c_char,
+        longopts: *const COption,
+        longindex: *mut c_int,
+    ) -> c_int;
+    fn lckpwdf() -> c_int;
+    fn ulckpwdf() -> c_int;
+    fn strtoimax(nptr: *const c_char, endptr: *mut *mut c_char, base: c_int) -> libc::intmax_t;
+    fn strtoumax(nptr: *const c_char, endptr: *mut *mut c_char, base: c_int) -> libc::uintmax_t;
+    fn getspnam_r(
+        name: *const c_char,
+        spbuf: *mut CSpwd,
+        buf: *mut c_char,
+        buflen: libc::size_t,
+        spbufp: *mut *mut CSpwd,
+    ) -> c_int;
+    fn getpwent_r(
+        pwbuf: *mut libc::passwd,
+        buf: *mut c_char,
+        buflen: libc::size_t,
+        pwbufp: *mut *mut libc::passwd,
+    ) -> c_int;
+    fn setpwent();
+    fn endpwent();
+}
+
+/// A string for C, from bytes that may hold a NUL: cut at the first one, as C would
+/// see it.
+pub fn cstring(b: &[u8]) -> CString {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    // The slice has no NUL.
+    CString::new(&b[..end]).unwrap_or_default()
+}
+
+/// The bytes of a C string.
+///
+/// # Safety
+///
+/// `p` is null or points to a NUL-terminated string.
+unsafe fn bytes(p: *const c_char) -> Option<Vec<u8>> {
+    if p.is_null() {
+        None
+    } else {
+        // SAFETY: the caller's promise.
+        Some(unsafe { CStr::from_ptr(p) }.to_bytes().to_vec())
+    }
+}
+
+pub fn errno() -> c_int {
+    io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+pub fn set_errno(e: c_int) {
+    // SAFETY: __errno_location() returns this thread's errno.
+    unsafe { *libc::__errno_location() = e };
+}
+
+/// `strerror(e)`, in the current locale.
+pub fn strerror(e: c_int) -> Vec<u8> {
+    // SAFETY: strerror returns a valid string; it is copied before anything else runs.
+    unsafe { bytes(libc::strerror(e)) }.unwrap_or_default()
+}
+
+// --- Process ---
+
+pub fn getuid() -> uid_t {
+    // SAFETY: no preconditions.
+    unsafe { libc::getuid() }
+}
+
+pub fn getgid() -> gid_t {
+    // SAFETY: no preconditions.
+    unsafe { libc::getgid() }
+}
+
+pub fn geteuid() -> uid_t {
+    // SAFETY: no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+pub fn getpid() -> pid_t {
+    // SAFETY: no preconditions.
+    unsafe { libc::getpid() }
+}
+
+pub fn setreuid(r: uid_t, e: uid_t) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    cvt(unsafe { libc::setreuid(r, e) })
+}
+
+pub fn setregid(r: gid_t, e: gid_t) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    cvt(unsafe { libc::setregid(r, e) })
+}
+
+pub fn setuid(u: uid_t) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    cvt(unsafe { libc::setuid(u) })
+}
+
+/// `kill(pid, sig) == 0`.
+pub fn kill(pid: pid_t, sig: c_int) -> bool {
+    // SAFETY: no memory involved.
+    unsafe { libc::kill(pid, sig) == 0 }
+}
+
+pub fn exit(code: c_int) -> ! {
+    crate::libshadow::stdio::flush_all();
+    // SAFETY: the C streams the port doesn't use are flushed by exit() as in C.
+    unsafe { libc::exit(code) }
+}
+
+pub fn abort() -> ! {
+    // SAFETY: no preconditions.
+    unsafe { libc::abort() }
+}
+
+fn cvt(r: c_int) -> io::Result<()> {
+    if r == -1 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// `fcntl(fd, F_GETFL) != -1`.
+pub fn fd_is_open(fd: RawFd) -> bool {
+    // SAFETY: F_GETFL takes no pointer.
+    unsafe { libc::fcntl(fd, libc::F_GETFL, 0) != -1 }
+}
+
+/// `open(path, flags, mode)`, as a raw descriptor (the caller decides what it is).
+pub fn open_raw(path: &[u8], flags: c_int, mode: mode_t) -> io::Result<RawFd> {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    let fd = unsafe { libc::open(p.as_ptr(), flags, mode as libc::c_uint) };
+    if fd == -1 { Err(io::Error::last_os_error()) } else { Ok(fd) }
+}
+
+/// `open(path, flags, mode)`.
+pub fn open(path: &[u8], flags: c_int, mode: mode_t) -> io::Result<OwnedFd> {
+    let fd = open_raw(path, flags, mode)?;
+    // SAFETY: fd was just opened and is owned by nobody else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+pub fn chroot(path: &[u8]) -> io::Result<()> {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    cvt(unsafe { libc::chroot(p.as_ptr()) })
+}
+
+pub fn chdir(path: &[u8]) -> io::Result<()> {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    cvt(unsafe { libc::chdir(p.as_ptr()) })
+}
+
+/// `access(path, F_OK) == 0`.
+pub fn exists(path: &[u8]) -> io::Result<()> {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    cvt(unsafe { libc::access(p.as_ptr(), libc::F_OK) })
+}
+
+pub fn link(from: &[u8], to: &[u8]) -> io::Result<()> {
+    let (f, t) = (cstring(from), cstring(to));
+    // SAFETY: both are valid C strings.
+    cvt(unsafe { libc::link(f.as_ptr(), t.as_ptr()) })
+}
+
+pub fn unlink(path: &[u8]) -> io::Result<()> {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    cvt(unsafe { libc::unlink(p.as_ptr()) })
+}
+
+pub fn rename(from: &[u8], to: &[u8]) -> io::Result<()> {
+    let (f, t) = (cstring(from), cstring(to));
+    // SAFETY: both are valid C strings.
+    cvt(unsafe { libc::rename(f.as_ptr(), t.as_ptr()) })
+}
+
+/// The parts of `struct stat` the port looks at.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Stat {
+    pub mode: mode_t,
+    pub uid: uid_t,
+    pub gid: gid_t,
+    pub nlink: u64,
+    pub atime: i64,
+    pub mtime: i64,
+}
+
+fn from_stat(sb: &libc::stat) -> Stat {
+    Stat {
+        mode: sb.st_mode,
+        uid: sb.st_uid,
+        gid: sb.st_gid,
+        nlink: sb.st_nlink,
+        atime: sb.st_atime,
+        mtime: sb.st_mtime,
+    }
+}
+
+pub fn stat(path: &[u8]) -> io::Result<Stat> {
+    let p = cstring(path);
+    let mut sb = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: p is a valid C string and sb has room for a struct stat.
+    cvt(unsafe { libc::stat(p.as_ptr(), sb.as_mut_ptr()) })?;
+    // SAFETY: the call filled it in.
+    let sb = unsafe { sb.assume_init() };
+    Ok(from_stat(&sb))
+}
+
+pub fn fstat(fd: RawFd) -> io::Result<Stat> {
+    let mut sb = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: sb has room for a struct stat.
+    cvt(unsafe { libc::fstat(fd, sb.as_mut_ptr()) })?;
+    // SAFETY: the call filled it in.
+    let sb = unsafe { sb.assume_init() };
+    Ok(from_stat(&sb))
+}
+
+pub fn fchown(fd: RawFd, uid: uid_t, gid: gid_t) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    cvt(unsafe { libc::fchown(fd, uid, gid) })
+}
+
+pub fn fchmod(fd: RawFd, mode: mode_t) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    cvt(unsafe { libc::fchmod(fd, mode) })
+}
+
+pub fn fsync(fd: RawFd) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    cvt(unsafe { libc::fsync(fd) })
+}
+
+pub fn fdatasync(fd: RawFd) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    cvt(unsafe { libc::fdatasync(fd) })
+}
+
+/// `close(fd)`'s result, for a descriptor the caller owns and gives up.
+pub fn close(fd: OwnedFd) -> io::Result<()> {
+    use std::os::fd::IntoRawFd;
+    let raw = fd.into_raw_fd();
+    // SAFETY: the descriptor was owned and isn't used again.
+    cvt(unsafe { libc::close(raw) })
+}
+
+/// `write(fd, buf)`, once.
+pub fn write(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
+    // SAFETY: buf is valid for its length.
+    let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+}
+
+/// `read(fd, buf)`, once.
+pub fn read(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: buf is valid for its length.
+    let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+}
+
+pub fn lseek_start(fd: RawFd) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    let r = unsafe { libc::lseek(fd, 0, libc::SEEK_SET) };
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// `mkostemp(template, flags)`: the template's `XXXXXX` is replaced in place.
+pub fn mkostemp(template: &mut Vec<u8>, flags: c_int) -> io::Result<OwnedFd> {
+    let mut t = cstring(template).into_bytes_with_nul();
+    // SAFETY: t is a writable NUL-terminated buffer.
+    let fd = unsafe { libc::mkostemp(t.as_mut_ptr().cast(), flags) };
+    t.pop();
+    *template = t;
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd was just opened.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `utime(path, {atime, mtime})`.
+pub fn utime(path: &[u8], atime: i64, mtime: i64) -> io::Result<()> {
+    let p = cstring(path);
+    let ub = libc::utimbuf { actime: atime, modtime: mtime };
+    // SAFETY: p and ub are valid.
+    cvt(unsafe { libc::utime(p.as_ptr(), &ub) })
+}
+
+pub fn time_now() -> i64 {
+    // SAFETY: a null argument is allowed.
+    unsafe { libc::time(std::ptr::null_mut()) }
+}
+
+// --- The environment ---
+
+/// `sanitize_env()`'s walk over `environ`, in place: entries for which `drop` says so
+/// are removed by moving the rest down, as C does.
+pub fn environ_retain(drop: impl Fn(&[u8]) -> bool) {
+    // SAFETY: environ is the process's environment array, NULL-terminated; entries are
+    // only moved within it, as sanitize_env() does. No other thread runs yet.
+    unsafe {
+        let envp = environ;
+        if envp.is_null() {
+            return;
+        }
+        let mut cur = envp;
+        while !(*cur).is_null() {
+            let s = CStr::from_ptr(*cur).to_bytes();
+            if drop(s) {
+                let mut mv = cur;
+                while !(*mv).is_null() {
+                    *mv = *mv.add(1);
+                    mv = mv.add(1);
+                }
+            } else {
+                cur = cur.add(1);
+            }
+        }
+    }
+}
+
+// --- Locale, syslog ---
+
+/// `setlocale(LC_ALL, "")`.
+pub fn setlocale_all() {
+    // SAFETY: the argument is a valid C string.
+    unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+}
+
+/// `openlog(ident, LOG_PID, LOG_AUTHPRIV)`; the ident has to stay valid, so it's
+/// leaked.
+pub fn openlog(ident: &str) {
+    let p = Box::leak(cstring(ident.as_bytes()).into_boxed_c_str());
+    // SAFETY: p lives for the rest of the process.
+    unsafe { libc::openlog(p.as_ptr(), libc::LOG_PID, libc::LOG_AUTHPRIV) };
+}
+
+pub fn closelog() {
+    // SAFETY: no preconditions.
+    unsafe { libc::closelog() };
+}
+
+/// `syslog(prio, "%s", msg)`: what C's formatted `syslog()` sends, formatted already.
+/// errno is kept, as `SYSLOG()` does.
+pub fn syslog(prio: c_int, msg: &[u8]) {
+    let e = errno();
+    let m = cstring(msg);
+    // SAFETY: the format takes one string argument, given.
+    unsafe { libc::syslog(prio, c"%s".as_ptr(), m.as_ptr()) };
+    set_errno(e);
+}
+
+// --- Option parsing ---
+
+/// glibc's `getopt_long()` over a copy of `argv` (which it permutes, as in C).
+#[derive(Debug)]
+pub struct Getopt {
+    _args: Vec<CString>,
+    argv: Vec<*mut c_char>,
+    opts: CString,
+    _names: Vec<CString>,
+    longopts: Vec<COption>,
+}
+
+/// A long option: name, whether it takes an argument, and the short option it means.
+#[derive(Debug, Clone, Copy)]
+pub struct LongOpt {
+    pub name: &'static str,
+    pub has_arg: bool,
+    pub val: u8,
+}
+
+impl Getopt {
+    pub fn new(args: &[Vec<u8>], opts: &str, long: &[LongOpt]) -> Getopt {
+        let args: Vec<CString> = args.iter().map(|a| cstring(a)).collect();
+        let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr().cast_mut()).collect();
+        argv.push(std::ptr::null_mut());
+        let names: Vec<CString> = long.iter().map(|l| cstring(l.name.as_bytes())).collect();
+        let mut longopts: Vec<COption> = long
+            .iter()
+            .zip(&names)
+            .map(|(l, n)| COption {
+                name: n.as_ptr(),
+                has_arg: c_int::from(l.has_arg),
+                flag: std::ptr::null_mut(),
+                val: c_int::from(l.val),
+            })
+            .collect();
+        longopts.push(COption { name: std::ptr::null(), has_arg: 0, flag: std::ptr::null_mut(), val: 0 });
+        Getopt { _args: args, argv, opts: cstring(opts.as_bytes()), _names: names, longopts }
+    }
+
+    /// The next option and its argument, or `None` at the end (`-1`).
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<(c_int, Option<Vec<u8>>)> {
+        let argc = (self.argv.len() - 1) as c_int;
+        // SAFETY: argv is a NULL-terminated array of pointers to strings owned by self
+        // (getopt_long only permutes the pointers); opts and longopts are valid and
+        // terminated. optarg points into one of those strings.
+        unsafe {
+            let c =
+                getopt_long(argc, self.argv.as_ptr(), self.opts.as_ptr(), self.longopts.as_ptr(), std::ptr::null_mut());
+            if c == -1 {
+                return None;
+            }
+            Some((c, bytes(optarg)))
+        }
+    }
+
+    /// `optind`.
+    pub fn optind(&self) -> usize {
+        // SAFETY: reading glibc's global; single-threaded.
+        unsafe { optind as usize }
+    }
+
+    /// `argv[i]` after the permutation.
+    pub fn arg(&self, i: usize) -> Vec<u8> {
+        // SAFETY: i < argc (callers check), so the pointer is one of ours.
+        unsafe { bytes(self.argv[i]) }.unwrap_or_default()
+    }
+
+    pub fn argc(&self) -> usize {
+        self.argv.len() - 1
+    }
+}
+
+// --- Numbers ---
+
+/// `strtoimax(s, &end, base)`: the value, how many bytes were used, and errno
+/// (0, or `ERANGE`/`EINVAL`).
+pub fn strtoimax_(s: &[u8], base: c_int) -> (i64, usize, c_int) {
+    let c = cstring(s);
+    let mut end: *mut c_char = std::ptr::null_mut();
+    set_errno(0);
+    // SAFETY: c is a valid C string; end receives a pointer into it.
+    let n = unsafe { strtoimax(c.as_ptr(), &mut end, base) };
+    let e = errno();
+    // SAFETY: end points into c.
+    let used = unsafe { end.offset_from(c.as_ptr()) } as usize;
+    (n, used, e)
+}
+
+/// `strtoumax(s, &end, base)`, as [`strtoimax_`].
+pub fn strtoumax_(s: &[u8], base: c_int) -> (u64, usize, c_int) {
+    let c = cstring(s);
+    let mut end: *mut c_char = std::ptr::null_mut();
+    set_errno(0);
+    // SAFETY: c is a valid C string; end receives a pointer into it.
+    let n = unsafe { strtoumax(c.as_ptr(), &mut end, base) };
+    let e = errno();
+    // SAFETY: end points into c.
+    let used = unsafe { end.offset_from(c.as_ptr()) } as usize;
+    (n, used, e)
+}
+
+/// `strtoul(s, &end, base)`, as [`strtoimax_`].
+pub fn strtoul_(s: &[u8], base: c_int) -> (u64, usize, c_int) {
+    let c = cstring(s);
+    let mut end: *mut c_char = std::ptr::null_mut();
+    set_errno(0);
+    // SAFETY: c is a valid C string; end receives a pointer into it.
+    let n = unsafe { libc::strtoul(c.as_ptr(), &mut end, base) };
+    let e = errno();
+    // SAFETY: end points into c.
+    let used = unsafe { end.offset_from(c.as_ptr()) } as usize;
+    (n, used, e)
+}
+
+/// `isspace(c)` in the current locale.
+pub fn isspace(c: u8) -> bool {
+    // SAFETY: c is an unsigned char value.
+    unsafe { libc::isspace(c_int::from(c)) != 0 }
+}
+
+// --- Time ---
+
+/// `struct tm`.
+pub type Tm = libc::tm;
+
+/// `gmtime_r(&t)`.
+pub fn gmtime(t: i64) -> Option<Tm> {
+    let mut tm = std::mem::MaybeUninit::<Tm>::zeroed();
+    // SAFETY: t and tm are valid.
+    let r = unsafe { libc::gmtime_r(&t, tm.as_mut_ptr()) };
+    // SAFETY: gmtime_r filled it in when it returned non-null.
+    if r.is_null() { None } else { Some(unsafe { tm.assume_init() }) }
+}
+
+/// `strftime(buf, size, fmt, tm)`: `None` when it returns 0.
+pub fn strftime(size: usize, fmt: &str, tm: &Tm) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; size];
+    let f = cstring(fmt.as_bytes());
+    // SAFETY: buf has size bytes; f and tm are valid.
+    let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), size, f.as_ptr(), tm) };
+    if n == 0 {
+        return None;
+    }
+    buf.truncate(n);
+    Some(buf)
+}
+
+/// `strptime(s, fmt, tm)`: the rest of `s` after what was parsed, or `None`.
+pub fn strptime(s: &[u8], fmt: &str, tm: &mut Tm) -> Option<Vec<u8>> {
+    let c = cstring(s);
+    let f = cstring(fmt.as_bytes());
+    // SAFETY: c, f and tm are valid; the result points into c.
+    unsafe {
+        let p = libc::strptime(c.as_ptr(), f.as_ptr(), tm);
+        bytes(p)
+    }
+}
+
+/// `timegm(tm)`.
+pub fn timegm(tm: &mut Tm) -> i64 {
+    // SAFETY: tm is valid.
+    unsafe { libc::timegm(tm) }
+}
+
+// --- The password file lock ---
+
+/// `lckpwdf() == 0`.
+pub fn lckpwdf_() -> bool {
+    // SAFETY: no arguments.
+    unsafe { lckpwdf() == 0 }
+}
+
+pub fn ulckpwdf_() {
+    // SAFETY: no arguments.
+    unsafe { ulckpwdf() };
+}
+
+// --- NSS ---
+
+/// A `struct passwd`, copied out of glibc.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pw {
+    pub name: Vec<u8>,
+    pub passwd: Option<Vec<u8>>,
+    pub uid: uid_t,
+    pub gid: gid_t,
+    pub gecos: Option<Vec<u8>>,
+    pub dir: Option<Vec<u8>>,
+    pub shell: Option<Vec<u8>>,
+}
+
+/// A `struct spwd`, copied out of glibc.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sp {
+    pub namp: Vec<u8>,
+    pub pwdp: Option<Vec<u8>>,
+    pub lstchg: i64,
+    pub min: i64,
+    pub max: i64,
+    pub warn: i64,
+    pub inact: i64,
+    pub expire: i64,
+    pub flag: u64,
+}
+
+/// # Safety
+///
+/// `p` points to a filled-in `struct passwd`.
+unsafe fn pw_from(p: &libc::passwd) -> Pw {
+    // SAFETY: the fields are null or strings, per the caller.
+    unsafe {
+        Pw {
+            name: bytes(p.pw_name).unwrap_or_default(),
+            passwd: bytes(p.pw_passwd),
+            uid: p.pw_uid,
+            gid: p.pw_gid,
+            gecos: bytes(p.pw_gecos),
+            dir: bytes(p.pw_dir),
+            shell: bytes(p.pw_shell),
+        }
+    }
+}
+
+/// Call a `*_r` lookup the way `xgetXXbyYY.c` does: from a 0x100-byte buffer, four
+/// times bigger on each `ERANGE`. `Ok(None)` is "not found"; the error is the status.
+fn grow<T>(mut call: impl FnMut(*mut c_char, usize) -> (c_int, Option<T>)) -> Result<Option<T>, c_int> {
+    let mut length: usize = 0x100;
+    loop {
+        let mut buf = vec![0u8; length];
+        let (status, got) = call(buf.as_mut_ptr().cast(), length);
+        if status == 0 {
+            return Ok(got);
+        }
+        if status != libc::ERANGE || length == usize::MAX {
+            return Err(status);
+        }
+        length = if length <= usize::MAX / 4 { length * 4 } else { usize::MAX };
+    }
+}
+
+/// `getpwnam_r()` through [`grow`].
+pub fn getpwnam(name: &[u8]) -> Result<Option<Pw>, c_int> {
+    let n = cstring(name);
+    grow(|buf, len| {
+        let mut pw = std::mem::MaybeUninit::<libc::passwd>::zeroed();
+        let mut res: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: all pointers are valid for the call; buf has len bytes.
+        let st = unsafe { libc::getpwnam_r(n.as_ptr(), pw.as_mut_ptr(), buf, len, &mut res) };
+        // SAFETY: when res is set, it points to pw, filled in, with strings in buf.
+        let got = (st == 0 && !res.is_null()).then(|| unsafe { pw_from(&*res) });
+        (st, got)
+    })
+}
+
+/// `getpwuid_r()` through [`grow`].
+pub fn getpwuid(uid: uid_t) -> Result<Option<Pw>, c_int> {
+    grow(|buf, len| {
+        let mut pw = std::mem::MaybeUninit::<libc::passwd>::zeroed();
+        let mut res: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: as in getpwnam.
+        let st = unsafe { libc::getpwuid_r(uid, pw.as_mut_ptr(), buf, len, &mut res) };
+        // SAFETY: as in getpwnam.
+        let got = (st == 0 && !res.is_null()).then(|| unsafe { pw_from(&*res) });
+        (st, got)
+    })
+}
+
+/// `getspnam(name)` (glibc's non-reentrant wrapper, which grows its buffer the same
+/// way), and errno when it returns NULL.
+pub fn getspnam(name: &[u8]) -> Result<Sp, c_int> {
+    let n = cstring(name);
+    let mut len: usize = 1024;
+    loop {
+        let mut buf = vec![0u8; len];
+        let mut sp = std::mem::MaybeUninit::<CSpwd>::zeroed();
+        let mut res: *mut CSpwd = std::ptr::null_mut();
+        // SAFETY: all pointers are valid for the call; buf has len bytes.
+        let st = unsafe { getspnam_r(n.as_ptr(), sp.as_mut_ptr(), buf.as_mut_ptr().cast(), len, &mut res) };
+        if st == libc::ERANGE {
+            len += 1024;
+            continue;
+        }
+        if res.is_null() {
+            return Err(if st == 0 { 0 } else { st });
+        }
+        // SAFETY: res points to sp, filled in, with strings in buf.
+        let s = unsafe { &*res };
+        // SAFETY: the fields are null or strings in buf.
+        return Ok(unsafe {
+            Sp {
+                namp: bytes(s.sp_namp).unwrap_or_default(),
+                pwdp: bytes(s.sp_pwdp),
+                lstchg: s.sp_lstchg,
+                min: s.sp_min,
+                max: s.sp_max,
+                warn: s.sp_warn,
+                inact: s.sp_inact,
+                expire: s.sp_expire,
+                flag: s.sp_flag,
+            }
+        });
+    }
+}
+
+/// `setpwent()`.
+pub fn setpwent_() {
+    // SAFETY: no arguments.
+    unsafe { setpwent() };
+}
+
+/// `endpwent()`.
+pub fn endpwent_() {
+    // SAFETY: no arguments.
+    unsafe { endpwent() };
+}
+
+/// `getpwent()`: glibc's wrapper grows its buffer on `ERANGE` and returns NULL on
+/// anything else.
+pub fn getpwent_() -> Option<Pw> {
+    let mut len: usize = 1024;
+    loop {
+        let mut buf = vec![0u8; len];
+        let mut pw = std::mem::MaybeUninit::<libc::passwd>::zeroed();
+        let mut res: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: all pointers are valid for the call; buf has len bytes.
+        let st = unsafe { getpwent_r(pw.as_mut_ptr(), buf.as_mut_ptr().cast(), len, &mut res) };
+        if st == libc::ERANGE {
+            len += 1024;
+            continue;
+        }
+        if st != 0 || res.is_null() {
+            return None;
+        }
+        // SAFETY: res points to pw, filled in.
+        return Some(unsafe { pw_from(&*res) });
+    }
+}
+
+/// `getlogin()`.
+pub fn getlogin() -> Option<Vec<u8>> {
+    // SAFETY: getlogin returns null or a static string, copied at once.
+    unsafe { bytes(libc::getlogin()) }
+}
+
+// --- Running a command ---
+
+/// `fork()`, then `execve(cmd, argv, envp)` in the child, exiting 127 when the file
+/// is missing and 126 (after `on_exec_error`'s message) otherwise. Returns the child's
+/// pid.
+pub fn spawn(cmd: &[u8], argv: &[&[u8]], envp: &[&[u8]], on_exec_error: &[u8]) -> io::Result<pid_t> {
+    let c = cstring(cmd);
+    let a: Vec<CString> = argv.iter().map(|s| cstring(s)).collect();
+    let mut ap: Vec<*const c_char> = a.iter().map(|s| s.as_ptr()).collect();
+    ap.push(std::ptr::null());
+    let e: Vec<CString> = envp.iter().map(|s| cstring(s)).collect();
+    let mut ep: Vec<*const c_char> = e.iter().map(|s| s.as_ptr()).collect();
+    ep.push(std::ptr::null());
+    // SAFETY: the child only calls execve, write and _exit on memory prepared before
+    // the fork.
+    unsafe {
+        let pid = libc::fork();
+        if pid == 0 {
+            libc::execve(c.as_ptr(), ap.as_ptr(), ep.as_ptr());
+            let e = *libc::__errno_location();
+            if e == libc::ENOENT {
+                libc::_exit(127);
+            }
+            // fprinte(): "<prefix>: <strerror>\n", built without allocating.
+            let msg = libc::strerror(e);
+            libc::write(2, on_exec_error.as_ptr().cast(), on_exec_error.len());
+            libc::write(2, c": ".as_ptr().cast(), 2);
+            libc::write(2, msg.cast(), libc::strlen(msg));
+            libc::write(2, c"\n".as_ptr().cast(), 1);
+            libc::_exit(126);
+        }
+        if pid == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pid)
+    }
+}
+
+/// `waitpid(pid, &status, 0)`: the status, or the error.
+pub fn waitpid(pid: pid_t) -> Result<(pid_t, c_int), c_int> {
+    let mut st: c_int = 0;
+    // SAFETY: st is a valid out-pointer.
+    let r = unsafe { libc::waitpid(pid, &mut st, 0) };
+    if r == -1 { Err(errno()) } else { Ok((r, st)) }
+}
+
+/// The calling process's environment, as `environ` holds it now.
+pub fn environment() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    // SAFETY: environ is NULL-terminated; the strings are copied.
+    unsafe {
+        let mut p = environ;
+        if p.is_null() {
+            return out;
+        }
+        while !(*p).is_null() {
+            out.push(CStr::from_ptr(*p).to_bytes().to_vec());
+            p = p.add(1);
+        }
+    }
+    out
+}
+
+/// A buffer the port reads into, cleared on drop (passwords and hashes).
+pub fn zero(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: b is a valid &mut u8; the volatile write keeps the compiler from
+        // dropping the clearing of memory that is about to be freed.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `secure_getenv(name)`.
+pub fn secure_getenv(name: &str) -> Option<Vec<u8>> {
+    unsafe extern "C" {
+        fn secure_getenv(name: *const c_char) -> *mut c_char;
+    }
+    let n = cstring(name.as_bytes());
+    // SAFETY: n is a valid C string; the result is null or a string in the
+    // environment, copied at once.
+    unsafe { bytes(secure_getenv(n.as_ptr())) }
+}
