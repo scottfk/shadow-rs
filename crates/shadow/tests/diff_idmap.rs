@@ -111,7 +111,9 @@ fn subordinate_files() {
             file,
             b"# comment\nalice\nalice:x:10\nalice:10000:\n:10000:10\nalice:10000:10:extra\nalice:0x2710:0xa\n",
         ));
-        check(c("long_line").etc(file, format!("alice:10000:10{}\n", " ".repeat(1100)).as_bytes()));
+        check(c("long_line").etc(file, format!("alice:{}10000:5000\n", " ".repeat(1030)).as_bytes()));
+        // Valid but for its length (strtoul() skips the spaces).
+        check(c("long_line_ok").etc(file, format!("alice:{}10000:5000\n", " ".repeat(990)).as_bytes()));
         check(c("no_newline").etc(file, b"alice:10000:5000"));
         check(c("zero_count").etc(file, b"alice:10000:0\n"));
         check(c("max").etc(file, b"alice:4294967295:1\nalice:10000:4294957296\n"));
