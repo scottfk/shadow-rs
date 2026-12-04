@@ -33,11 +33,14 @@ the part of shadow where memory safety matters most.
 
 ## Status
 
-Phases 1 to 5 are done (PRs #2 to #7): the account files, `login.defs`, `--root` and
+All six phases are done (PRs #2 to #8): the account files, `login.defs`, `--root` and
 `--prefix`, all eight programs (`chage`, `passwd`, `chsh`, `chfn`, `newgrp`/`sg`,
-`gpasswd`, `newuidmap` and `newgidmap`), and a hostile-input pass over them. `passwd` changes passwords
+`gpasswd`, `newuidmap` and `newgidmap`), a hostile-input pass over them, and a Gentoo
+ebuild (`contrib/gentoo`, `sys-apps/shadow-4.20.4_p9999`) that installs them over C's,
+rehearsed on the test VM. `passwd` changes passwords
 through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or, with
-`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. Packaging is next.
+`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. Running it on hydra is
+the next step, and scottfk's call.
 
 Everything matches C in about 900 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
@@ -169,8 +172,17 @@ Two tiers, as in the earlier ports:
      programs now call glibc's non-reentrant functions where C does, and C's `x*`
      wrappers' loop where C uses those. Found in C: a symlink at `<file>.<pid>` is
      followed (QUIRKS.md).
-6. **Packaging:** a Gentoo ebuild that installs the eight Rust programs over C's and
-   leaves the rest of shadow as C builds it, a rehearsal on the test VM, then hydra.
+6. **Packaging (done, PR #8):** `sys-apps/shadow-4.20.4_p9999` (`contrib/gentoo`, also
+   in localrepo) builds `sys-apps/shadow-4.20.4` as that ebuild does and installs the
+   eight Rust programs over C's (setuid root, `chage` setgid `shadow`; `sg` stays a
+   link to `newgrp`), with README, QUIRKS and SECURITY under the docs. It requires
+   `pam` and no `audit`, `nls`, `selinux`, `skey`, `split-usr`, `su` or `systemd`, as
+   hydra's build is. Rehearsed on the test VM (`hydra-autofs-test`, snapshots
+   `pre-shadow-rs` and `shadow-rs-rehearsed`) with `tools/vm-shadowcheck.sh`, which
+   runs the same steps as root and as users (`passwd` through the stock PAM stack,
+   `chage`, `chsh`, `chfn`, `gpasswd`, `sg`/`newgrp`, and `newuidmap`/`newgidmap`
+   through `unshare --map-auto`) and dumps the account files: C 4.20.4, then
+   shadow-rs, then C again from a binary package, all three identical.
 
 Open questions, to settle in the phase where they come up:
 
