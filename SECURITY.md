@@ -42,6 +42,19 @@ If the same bug is also present in **upstream shadow**, please report it to the
 [shadow maintainers](https://github.com/shadow-maint/shadow/security) as well. Upstream's
 fix is what shadow-rs will follow.
 
+## Fixed in the port
+
+Memory-safety bugs in C shadow 4.20.4 that the port doesn't reproduce. Each is checked
+by a test that runs both: it fails if C stops showing the bug (so the note can go) or if
+the port does anything but what C meant to do.
+
+| Bug in C | Impact | What the port does | Test |
+|---|---|---|---|
+| `chage`'s `update_age()` builds the new shadow entry of a user who has none from the password of their passwd entry, then calls `pw_update()`, which frees (after zeroing) the copy of that entry the password pointed into; `spw_update()` then copies the freed memory. A heap use-after-free (AddressSanitizer: `READ of size 2` in `__spw_dup()`, freed by `pw_free()` from `commonio_update()`). | Only root can reach it (`chage -M`, `-d`, ... on such a user, or the prompts). In practice the garbage fails `shadow_put()`'s checks, so `chage` exits 1 with "failure while writing changes to /etc/shadow" and changes nothing: `chage` can't give aging to a user without a shadow entry, or with `FORCE_SHADOW` and no `/etc/shadow`. | Writes the entry C meant to: the old password moved from `/etc/passwd` to `/etc/shadow`, `x` left in `/etc/passwd`, and the aging set. | `diff_chage::no_shadow_entry_fixed` |
+| `__pw_dup()` calls `strdup()` on the password field without checking it, and glibc leaves it null for a `+` or `-` (NIS compat) line. `passwd --prefix DIR -S +`, with such a line in `DIR/etc/passwd`, dereferences a null pointer. | A crash (SIGSEGV) of the caller's own process: `--prefix` drops the setuid privileges before reading anything, and through NSS glibc's `files` backend never returns these lines. | Reports the entry as malformed ("malformed password data obtained for user +"), as `print_status()` does for an entry without a password. | `diff_passwd::nis_entry_fixed` |
+
+Both were found while porting, on 2026-12-04, and aren't reported upstream yet.
+
 ## How to report
 
 For anything that could be exploited, **please don't put the details in a public issue.**

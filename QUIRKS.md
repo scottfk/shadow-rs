@@ -10,6 +10,56 @@ Severity: **high** means a local user can change accounts, files or mappings the
 shouldn't, or learn secrets; **medium** means it's surprising and user-visible; **low**
 means it's cosmetic or hard to hit.
 
-The last section lists where the port can't or doesn't follow C, and why.
+Two C bugs the port does *not* reproduce, because reproducing them would mean reading
+freed or null memory, are in [SECURITY.md](SECURITY.md#fixed-in-the-port). The last
+section here lists where the port can't or doesn't follow C, and why.
 
-None yet: the port starts with phase 1.
+## The account files (lib/commonio.c and friends)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| medium | Every shadow entry commonio reads or writes goes through `__spw_dup()`, which in 4.20 sets the minimum password age to -1. So any program that rewrites an entry (`chage`, `passwd -l`...) empties its minimum-age field, and `passwd -S` always prints `-1` for it. | `Spwd::dup` | `passwd_root_lock`, `chage_set_max` |
+| medium | A file whose last line has no newline is a "Non-text file": the program can't open it at all. So is a file with a NUL byte anywhere in a line. | `CommonioDb::open` | `chage_files_passwd_no_newline`, `chage_files_shadow_nul` |
+| low | The lock file `<file>.<pid>` holds the pid followed by a NUL byte, and an existing lock's pid is read up to the NUL. | `do_lock_file` | `chage_lock_*` |
+| low | `--root` and `--prefix` are found by scanning every argument before the options are parsed, so `-R`, `-P`, `--root` or `--prefix` given as another option's argument (`chage -d -R ...`) is taken as the flag too. | `process_root_flag`, `process_prefix_flag` | `chage_root_*`, `chage_prefix_*` |
+| low | With `--prefix`, `login.defs` is `<prefix>//etc/login.defs` (two slashes), which shows in messages and syslog. | `process_prefix_flag` | `chage_prefix_*` |
+
+## /etc/login.defs (lib/getdef.c)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | "configuration error - cannot parse KEY value: 'VALUE'" has no newline, so whatever comes next on stderr runs into it. | `getdef::parse_error` | (comes with the numeric keys in phase 2) |
+| low | Lines are read 1023 bytes at a time, so the rest of a longer line is parsed as a line of its own (and can set a key). | `getdef::def_load` | `chage_defs_long_line` |
+| low | A value starts after any spaces, tabs and double quotes, and ends at the first double quote: `KEY "a b" c` is `a b`, and `KEY a"b` is `a`. | `getdef::def_load` | `chage_defs_quotes` |
+| low | A `login.defs` that can't be read (a directory, for instance) makes every program exit 1 with nothing on stderr: the error only goes to syslog. | `getdef::def_load` | `chage_defs_dir` |
+
+## glibc 2.44 (what C shadow calls for /etc/shadow, /etc/gshadow and --prefix)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| medium | Shadow file numbers are converted with `strtoul()` and then cast to `int`: a value over `INT_MAX` comes back negative, one over 4294967295 as -1, and a negative number is taken modulo 2^64 first (so `-5` is -1). | `glibc::parse_spent` | `chage_edge_int_wrap`, `chage_edge_negative` |
+| low | With `--prefix`, the files are read with `fgetpwent()` and friends, which drop leading white space with a `memmove()` that doesn't move the NUL: an indented last line without a newline gets its end repeated (`"  ab"` reads as `"abab"`). | `glibc::nss_lines` | `passwd_prefix_indented_last` |
+
+## chage (src/chage.c)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | `-m` is in the option string but has no case: `chage -m 5 user` prints the usage and exits 2. | `chage::process_flags` | `chage_usage_lower_m` |
+| low | The interactive prompts read 199 bytes at a time: the rest of a longer answer is the answer to the next prompt. | `fields::change_field` | `chage_interactive_long_line` |
+
+## passwd (src/passwd.c)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| low | `-n` is in the option string but has no case: `passwd -n 5 user` prints the usage and exits 6. | `passwd::main` | `passwd_usage_lower_n` |
+| low | `passwd -S` prints `-1` for the minimum age whatever the entry has (see above). | `passwd::print_status` | `passwd_status_*` |
+
+## Where the port doesn't follow C
+
+- **Write sizes.** C writes the account files through stdio, in 4096-byte `write()`s; the
+  port writes each file with one. The files and the order of the file operations
+  (open, lock, link, backup, rename, unlink) are the same, which the tests check with
+  strace.
+- **stdout buffering.** The port emulates glibc's (by line on a terminal, by 4096-byte
+  block otherwise, flushed on `exit()` and before running a command), which matches what
+  a terminal or a pipe sees, but not the exact `write()` boundaries of very long output.
