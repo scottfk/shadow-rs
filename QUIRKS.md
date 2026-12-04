@@ -79,6 +79,16 @@ section here lists where the port can't or doesn't follow C, and why.
 | low | `gpasswd -M` and `-A` report every unknown user, an empty name (from `,,`) included, before giving up. | `gpasswd::is_valid_user_list` | `gpasswd_root_members_bad` |
 | low | Interrupted at the password prompts, `gpasswd` exits with the signal number as its status (2 for ^C). | `gpasswd::catch_signals` | `gpasswd_root_password_interrupt` |
 
+## newuidmap and newgidmap (src/newuidmap.c, src/newgidmap.c, lib/subordinateio.c)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| medium | Neither cleans the environment or checks the standard descriptors, as the other setuid programs do. | `newuidmap::main`, `newgidmap::main` | (phase 5b) |
+| medium | `SUB_UID_COUNT 0` (or `SUB_GID_COUNT 0`) is meant to keep the file out of it, but the range check opens it anyway, and doesn't look at whether that worked: with the count at 0 the ranges in the file still count, and a missing file is no error. | `subordinateio::have_range` | `newuidmap_files_count_off`, `newuidmap_files_count_off_missing` |
+| low | A subordinate line of 1024 bytes or more is ignored, even if it's valid; the numbers may have leading white space (`strtoul()`). | `SubordinateRange::parse` | `newuidmap_files_long_line`, `newuidmap_files_long_line_ok` |
+| low | A range given by uid (`1000:20000:100`), or by another name of the same uid, only counts in `/etc/subuid` and `/etc/subgid` themselves (not under `--prefix`). | `subordinateio::find_range` | `newuidmap_by_uid_entry` |
+| low | Separate lines that together cover a range allow it: `alice:10000:5000` and `alice:15000:100` allow 5100 ids from 10000. | `subordinateio::have_range` | `newuidmap_across_two_ranges` |
+
 ## Where the port doesn't follow C
 
 - **Write sizes.** C writes the account files through stdio, in 4096-byte `write()`s; the

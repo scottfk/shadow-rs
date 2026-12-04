@@ -35,6 +35,14 @@ path = "src/bin/newgrp.rs"
 name = "gpasswd"
 path = "src/bin/gpasswd.rs"
 
+[[bin]]
+name = "newuidmap"
+path = "src/bin/newuidmap.rs"
+
+[[bin]]
+name = "newgidmap"
+path = "src/bin/newgidmap.rs"
+
 [dependencies]
 libc.workspace = true
 

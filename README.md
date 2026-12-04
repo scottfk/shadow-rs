@@ -33,13 +33,14 @@ the part of shadow where memory safety matters most.
 
 ## Status
 
-Phases 1 to 4 are done (PRs #2 to #5): the account files, `login.defs`, `--root` and
-`--prefix`, and all of `chage`, `passwd`, `chsh`, `chfn`, `newgrp`/`sg` and `gpasswd`. `passwd` changes passwords
+Phases 1 to 4 and 5a are done (PRs #2 to #6): the account files, `login.defs`,
+`--root` and `--prefix`, and all eight programs: `chage`, `passwd`, `chsh`, `chfn`,
+`newgrp`/`sg`, `gpasswd`, `newuidmap` and `newgidmap`. `passwd` changes passwords
 through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or, with
-`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. `newuidmap` and
-`newgidmap` are next.
+`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. The hostile-input pass
+over all eight (5b) is next, then packaging.
 
-Everything matches C in about 500 differential cases: the same output, exit status,
+Everything matches C in about 600 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
 salts come from), the same lock, backup and rewrite steps (checked with strace), and
 the same terminal session for the interactive cases, run on a pseudo-terminal against
@@ -147,11 +148,19 @@ Two tiers, as in the earlier ports:
    exit, and `MAX_MEMBERS_PER_GROUP` splitting a group as it's written. Tested as root
    and as users (an administrator, a non-member, a user without a password) with the
    programs setuid, on a pseudo-terminal where a password is asked for.
-5. **`newuidmap`/`newgidmap` and hostile input:** the subordinate id ranges, the map
-   writes, the `setgroups` rule; then hostile input over all eight programs (long and
-   malformed fields, colons and newlines where they don't belong, huge files, lock
-   races, signals in the middle of a rewrite, a full disk, symlinked account files,
-   closed standard descriptors, hostile environments).
+5. **`newuidmap`/`newgidmap` and hostile input:** in two parts.
+   - **5a (done, PR #6):** `lib/subordinateio.c` (the ranges, found by name and by uid,
+     across several lines), the subid NSS module named in `nsswitch.conf` (through
+     `dlopen()`, as in C), `lib/idmapping.c` (the arguments, giving up all
+     capabilities but the one needed, the map written through `openat2()`), and the
+     `setgroups` rule. Tested against a real process in a new user namespace
+     (`tests/tools/nsholder.c`), comparing the maps the kernel then shows; the ranges
+     lie inside the sandbox's own ids, so the kernel grants what the program decides.
+     Settled: no VM needed for this either.
+   - **5b:** hostile input over all eight programs (long and malformed fields, colons
+     and newlines where they don't belong, huge files, lock races, signals in the
+     middle of a rewrite, a full disk, symlinked account files, closed standard
+     descriptors, hostile environments).
 6. **Packaging:** a Gentoo ebuild that installs the eight Rust programs over C's and
    leaves the rest of shadow as C builds it, a rehearsal on the test VM, then hydra.
 
@@ -165,7 +174,8 @@ Open questions, to settle in the phase where they come up:
   mounted `nosuid`, and the files' owner is mapped), so runs as other users through
   real setuid copies are tested there. PAM needed nothing more (phase 2): the
   sandbox's `/etc/pam.d` and the real modules work as root and setuid. What's left is
-  whether the kernel's id maps for other users' namespaces need it (phase 5).
+  whether the kernel's id maps for other users' namespaces need it: settled in phase
+  5a (no; the sandbox's nested user namespaces do).
 
 Not planned: the other shadow programs (`useradd` and the rest, `vipw`, `login`, `su`,
 `newusers`, `chpasswd`, `pwck`, `grpck`, `faillog`, `lastlog`, `getsubids`) and
