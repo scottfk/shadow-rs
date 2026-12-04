@@ -40,7 +40,7 @@ conversation, or `--stdin`) or, with `--prefix`, directly with libcrypt and ever
 `ENCRYPT_METHOD`. `chsh`, `chfn`, `newgrp`, `gpasswd`, `newuidmap` and `newgidmap` are
 next.
 
-Everything matches C in about 300 differential cases: the same output, exit status,
+Everything matches C in about 310 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
 salts come from), the same lock, backup and rewrite steps (checked with strace), and
 the same terminal session for the interactive cases, run on a pseudo-terminal against
