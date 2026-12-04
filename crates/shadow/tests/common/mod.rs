@@ -49,8 +49,9 @@ pub fn reference_dir() -> PathBuf {
     std::env::var_os("SHADOW_REFERENCE").map_or_else(|| workspace_dir().join("../shadow"), PathBuf::from)
 }
 
-/// A program of the reference's `src/`.
+/// A program of the reference's `src/` (`sg` is installed as a link to `newgrp`).
 pub fn reference_binary(prog: &str) -> PathBuf {
+    let prog = if prog == "sg" { "newgrp" } else { prog };
     let p = reference_dir().join("src").join(prog);
     assert!(p.exists(), "no C reference at {} (run tools/build-reference.sh)", p.display());
     p
@@ -63,6 +64,9 @@ pub fn rust_binary(prog: &str) -> PathBuf {
         "passwd" => env!("CARGO_BIN_EXE_passwd"),
         "chsh" => env!("CARGO_BIN_EXE_chsh"),
         "chfn" => env!("CARGO_BIN_EXE_chfn"),
+        // sg is newgrp run under another name.
+        "newgrp" | "sg" => env!("CARGO_BIN_EXE_newgrp"),
+        "gpasswd" => env!("CARGO_BIN_EXE_gpasswd"),
         p => panic!("unknown program {p}"),
     };
     PathBuf::from(p)
@@ -717,6 +721,21 @@ fn normalize_times(s: &str) -> String {
     s2
 }
 
+/// `pts/<n>` as `pts/N`.
+fn normalize_pts(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("pts/") {
+        out.push_str(&rest[..i + 4]);
+        let tail = &rest[i + 4..];
+        let n = tail.chars().take_while(|c| c.is_ascii_digit()).count();
+        out.push_str(if n > 0 { "N" } else { "" });
+        rest = &tail[n..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Temporary names, `XXXXXX` filled in by `mkstemp()` (whose randomness is glibc's
 /// own): commonio's `.cioXXXXXX` and pam_unix's `.pam.<file>XXXXXX`, as `@@@@@@`.
 fn normalize_tmp(s: &str) -> String {
@@ -824,7 +843,8 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     assert_eq!(st, "exit 0", "{}/{label}: sandbox {st}:\n{}", case.name, read(&t, "out/sandbox"));
 
     let root_s = root.to_str().unwrap().to_string();
-    let fix = |s: String| s.replace(&root_s, "@T@");
+    // Pseudo-terminal numbers depend on what parallel tests hold.
+    let fix = |s: String| normalize_pts(&s.replace(&root_s, "@T@"));
     Outcome {
         status: read(&t, "out/status").trim().to_string(),
         stdout: normalize_suggestion(&fix(read(&t, "out/stdout"))),

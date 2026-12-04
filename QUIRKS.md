@@ -68,6 +68,17 @@ section here lists where the port can't or doesn't follow C, and why.
 | low | The new GECOS field has to fit in 79 bytes ("fields too long"), though `-o` alone may be 80. | `chfn::seprintf` | `chfn_root_exactly_79`, `chfn_root_exactly_80`, `chfn_root_other_80` |
 | low | Non-ASCII bytes are allowed, with a warning, in the full name, the room and the other field, but not in the phone numbers, and not in a shell. | `chfn::check_fields`, `chsh::main` | `chfn_root_non_ascii_*`, `chsh_root_non_ascii` |
 
+## newgrp, sg and gpasswd (src/newgrp.c, src/gpasswd.c)
+
+| Severity | Quirk | Where | Test |
+|---|---|---|---|
+| medium | `newgrp` and `sg` don't clean the environment, as the other programs do: everything (`LD_*`, `PATH`, `SHELL`...) passes to the new shell or command, and `$SHELL` picks the shell (unless `-` is given). | `newgrp::main` | `newgrp_root_env_shell`, `sg_root_env` |
+| medium | A user without a password is asked for the group's password even when listed as a member (unless the group is already one of their supplementary groups). | `newgrp::check_perms` | `sg_user_empty_password` |
+| low | A group whose password is `!` or `*` (or anything libcrypt can't use as a salt) fails with "failed to crypt password with previous salt: Invalid argument" rather than "Invalid password." | `newgrp::check_perms` | `sg_user_locked_group` |
+| low | `newgrp` ignores everything after the group, and `sg` everything after the command; `sg group cmd` works as `sg group -c cmd`. | `newgrp::main` | `newgrp_root_extra_args`, `sg_root_no_c` |
+| low | `gpasswd -M` and `-A` report every unknown user, an empty name (from `,,`) included, before giving up. | `gpasswd::is_valid_user_list` | `gpasswd_root_members_bad` |
+| low | Interrupted at the password prompts, `gpasswd` exits with the signal number as its status (2 for ^C). | `gpasswd::catch_signals` | `gpasswd_root_password_interrupt` |
+
 ## Where the port doesn't follow C
 
 - **Write sizes.** C writes the account files through stdio, in 4096-byte `write()`s; the

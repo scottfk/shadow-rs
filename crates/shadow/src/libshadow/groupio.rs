@@ -146,3 +146,27 @@ pub fn gr_setdbname(name: &[u8]) -> i32 {
 pub fn gr_dbname() -> Vec<u8> {
     with(|d| d.filename.clone())
 }
+
+pub fn gr_lock() -> i32 {
+    with(|d| d.lock())
+}
+
+pub fn gr_open(mode: i32) -> i32 {
+    with(|d| d.open(mode))
+}
+
+pub fn gr_locate(name: &[u8]) -> Option<Group> {
+    with(|d| d.locate(name).cloned())
+}
+
+pub fn gr_update(gr: &Group) -> i32 {
+    with(|d| d.update(gr))
+}
+
+pub fn gr_close() -> i32 {
+    with(|d| d.close())
+}
+
+pub fn gr_unlock() -> i32 {
+    with(|d| d.unlock())
+}

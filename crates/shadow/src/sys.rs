@@ -152,7 +152,20 @@ pub fn kill(pid: pid_t, sig: c_int) -> bool {
     unsafe { libc::kill(pid, sig) == 0 }
 }
 
+/// Functions `exit()` runs first, last registered first (C's `atexit()`), while the
+/// port's thread-locals are still alive.
+static EXIT_HOOKS: std::sync::Mutex<Vec<fn()>> = std::sync::Mutex::new(Vec::new());
+
+/// `atexit(f)`.
+pub fn atexit(f: fn()) {
+    EXIT_HOOKS.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+}
+
 pub fn exit(code: c_int) -> ! {
+    let hooks: Vec<fn()> = std::mem::take(&mut *EXIT_HOOKS.lock().unwrap_or_else(|e| e.into_inner()));
+    for h in hooks.iter().rev() {
+        h();
+    }
     crate::libshadow::stdio::flush_all();
     // SAFETY: the C streams the port doesn't use are flushed by exit() as in C.
     unsafe { libc::exit(code) }
@@ -1295,4 +1308,260 @@ pub fn access(path: &[u8], mode: c_int) -> bool {
     let p = cstring(path);
     // SAFETY: p is a valid C string.
     unsafe { libc::access(p.as_ptr(), mode) == 0 }
+}
+
+/// `setbuf(stdout, NULL); setbuf(stderr, NULL)`.
+pub fn unbuffer_stdio() {
+    // SAFETY: glibc's streams, before anything was written to them.
+    unsafe {
+        libc::setbuf(stdout, std::ptr::null_mut());
+        libc::setbuf(stderr, std::ptr::null_mut());
+    }
+}
+
+/// `perror(s)`: "s: strerror(errno)" on stderr.
+pub fn perror(s: &[u8]) {
+    let c = cstring(s);
+    // SAFETY: c is a valid C string.
+    unsafe { libc::perror(c.as_ptr()) };
+}
+
+/// A `struct group`, copied out of glibc.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gr {
+    pub name: Vec<u8>,
+    pub passwd: Option<Vec<u8>>,
+    pub gid: gid_t,
+    pub mem: Vec<Vec<u8>>,
+}
+
+/// # Safety
+///
+/// `g` points to a filled-in `struct group`.
+unsafe fn gr_from(g: &libc::group) -> Gr {
+    // SAFETY: the fields are null or strings, the member list null-terminated.
+    unsafe {
+        let mut mem = Vec::new();
+        if !g.gr_mem.is_null() {
+            let mut p = g.gr_mem;
+            while !(*p).is_null() {
+                mem.push(CStr::from_ptr(*p).to_bytes().to_vec());
+                p = p.add(1);
+            }
+        }
+        Gr { name: bytes(g.gr_name).unwrap_or_default(), passwd: bytes(g.gr_passwd), gid: g.gr_gid, mem }
+    }
+}
+
+/// `getgrnam(name)` (through `getgrnam_r()`, growing the buffer).
+pub fn getgrnam(name: &[u8]) -> Option<Gr> {
+    let n = cstring(name);
+    grow(|buf, len| {
+        let mut g = std::mem::MaybeUninit::<libc::group>::zeroed();
+        let mut res: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: all pointers are valid for the call; buf has len bytes.
+        let st = unsafe { libc::getgrnam_r(n.as_ptr(), g.as_mut_ptr(), buf, len, &mut res) };
+        // SAFETY: when res is set it points to g, filled in.
+        let got = (st == 0 && !res.is_null()).then(|| unsafe { gr_from(&*res) });
+        (st, got)
+    })
+    .ok()
+    .flatten()
+}
+
+/// `getgrgid(gid)`.
+pub fn getgrgid(gid: gid_t) -> Option<Gr> {
+    grow(|buf, len| {
+        let mut g = std::mem::MaybeUninit::<libc::group>::zeroed();
+        let mut res: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: as in getgrnam.
+        let st = unsafe { libc::getgrgid_r(gid, g.as_mut_ptr(), buf, len, &mut res) };
+        // SAFETY: as in getgrnam.
+        let got = (st == 0 && !res.is_null()).then(|| unsafe { gr_from(&*res) });
+        (st, got)
+    })
+    .ok()
+    .flatten()
+}
+
+/// `setgrent()`, then every `getgrent()`, then `endgrent()`.
+pub fn all_groups() -> Vec<Gr> {
+    let mut v = Vec::new();
+    // SAFETY: the glibc iteration; each entry is copied before the next call.
+    unsafe {
+        libc::setgrent();
+        loop {
+            let g = libc::getgrent();
+            if g.is_null() {
+                break;
+            }
+            v.push(gr_from(&*g));
+        }
+        libc::endgrent();
+    }
+    v
+}
+
+/// A gshadow entry's password and members.
+pub type SgPassMem = (Option<Vec<u8>>, Vec<Vec<u8>>);
+
+/// `getsgnam(name)`: the `/etc/gshadow` entry's password and members.
+pub fn getsgnam(name: &[u8]) -> Option<SgPassMem> {
+    #[repr(C)]
+    struct CSgrp {
+        sg_namp: *mut c_char,
+        sg_passwd: *mut c_char,
+        sg_adm: *mut *mut c_char,
+        sg_mem: *mut *mut c_char,
+    }
+    unsafe extern "C" {
+        fn getsgnam(name: *const c_char) -> *mut CSgrp;
+    }
+    let n = cstring(name);
+    // SAFETY: n is a valid C string; the result is glibc's static entry, copied.
+    unsafe {
+        let p = getsgnam(n.as_ptr());
+        if p.is_null() {
+            return None;
+        }
+        let s = &*p;
+        let mut mem = Vec::new();
+        if !s.sg_mem.is_null() {
+            let mut q = s.sg_mem;
+            while !(*q).is_null() {
+                mem.push(CStr::from_ptr(*q).to_bytes().to_vec());
+                q = q.add(1);
+            }
+        }
+        Some((bytes(s.sg_passwd), mem))
+    }
+}
+
+/// `endspent(); endsgent(); endpwent(); endgrent();`.
+pub fn end_all_ents() {
+    unsafe extern "C" {
+        fn endspent();
+        fn endsgent();
+    }
+    // SAFETY: no arguments.
+    unsafe {
+        endspent();
+        endsgent();
+        libc::endpwent();
+        libc::endgrent();
+    }
+}
+
+/// `getgroups()` (`agetgroups()`): the supplementary groups.
+pub fn getgroups() -> Option<Vec<gid_t>> {
+    // SAFETY: a zero-sized query, then a buffer of the size it gave.
+    unsafe {
+        let n = libc::getgroups(0, std::ptr::null_mut());
+        if n == -1 {
+            return None;
+        }
+        let mut v = vec![0 as gid_t; n.max(1) as usize];
+        let n = libc::getgroups(v.len() as c_int, v.as_mut_ptr());
+        if n == -1 {
+            return None;
+        }
+        v.truncate(n as usize);
+        Some(v)
+    }
+}
+
+/// `setgroups(n, gids) == 0`.
+pub fn setgroups(gids: &[gid_t]) -> bool {
+    // SAFETY: gids is valid for its length.
+    unsafe { libc::setgroups(gids.len(), gids.as_ptr()) == 0 }
+}
+
+/// `setgid(gid) == 0`.
+pub fn setgid(gid: gid_t) -> bool {
+    // SAFETY: no memory involved.
+    unsafe { libc::setgid(gid) == 0 }
+}
+
+/// `ttyname(0)`.
+pub fn ttyname0() -> Option<Vec<u8>> {
+    // SAFETY: the result is null or a static string, copied at once.
+    unsafe { bytes(libc::ttyname(0)) }
+}
+
+/// `fork()`.
+pub fn fork() -> pid_t {
+    // SAFETY: the port runs one thread.
+    unsafe { libc::fork() }
+}
+
+/// `waitpid(pid, &st, WUNTRACED)`: (pid, status), errno on -1.
+pub fn waitpid_untraced(pid: pid_t) -> (pid_t, c_int) {
+    let mut st: c_int = 0;
+    // SAFETY: st is a valid out-pointer.
+    let r = unsafe { libc::waitpid(pid, &mut st, libc::WUNTRACED) };
+    (r, st)
+}
+
+/// `signal(sig, SIG_IGN)` or `SIG_DFL`.
+pub fn signal_ign(sig: c_int, ignore: bool) {
+    // SAFETY: setting a standard disposition.
+    unsafe { libc::signal(sig, if ignore { libc::SIG_IGN } else { libc::SIG_DFL }) };
+}
+
+/// `signal(sig, handler)`.
+pub fn signal_handler(sig: c_int, handler: extern "C" fn(c_int)) {
+    // SAFETY: the handler is an extern "C" function.
+    unsafe { libc::signal(sig, handler as libc::sighandler_t) };
+}
+
+/// `execle(file, argv..., envp)` (argv as given, argv[0] included); returns errno.
+pub fn exec(file: &[u8], argv: &[&[u8]], envp: &[Vec<u8>]) -> c_int {
+    let f = cstring(file);
+    let a: Vec<CString> = argv.iter().map(|s| cstring(s)).collect();
+    let mut ap: Vec<*const c_char> = a.iter().map(|s| s.as_ptr()).collect();
+    ap.push(std::ptr::null());
+    let e: Vec<CString> = envp.iter().map(|s| cstring(s)).collect();
+    let mut ep: Vec<*const c_char> = e.iter().map(|s| s.as_ptr()).collect();
+    ep.push(std::ptr::null());
+    // SAFETY: all arrays are NULL-terminated arrays of valid C strings.
+    unsafe { libc::execve(f.as_ptr(), ap.as_ptr(), ep.as_ptr()) };
+    errno()
+}
+
+/// `isatty(fd)`.
+pub fn isatty(fd: c_int) -> bool {
+    // SAFETY: no memory involved.
+    unsafe { libc::isatty(fd) == 1 }
+}
+
+/// `tcgetattr(0, ...)`, kept for [`tty_restore`].
+static SAVED_TTY: std::sync::Mutex<Option<libc::termios>> = std::sync::Mutex::new(None);
+
+/// `GTTY(0, &sgtty)`: save fd 0's terminal modes.
+pub fn tty_save() {
+    // SAFETY: t is a valid termios to fill.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        libc::tcgetattr(0, &mut t);
+        *SAVED_TTY.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+    }
+}
+
+/// `STTY(0, &sgtty)`: restore them (from a signal handler: no allocation).
+pub fn tty_restore() {
+    if let Ok(g) = SAVED_TTY.try_lock()
+        && let Some(t) = g.as_ref()
+    {
+        // SAFETY: t is a valid termios.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, t) };
+    }
+}
+
+/// `write(1, "\n", 1); _exit(code)`.
+pub fn newline_and_exit(code: c_int) -> ! {
+    // SAFETY: writing a static byte, then _exit.
+    unsafe {
+        libc::write(1, c"\n".as_ptr().cast(), 1);
+        libc::_exit(code)
+    }
 }
