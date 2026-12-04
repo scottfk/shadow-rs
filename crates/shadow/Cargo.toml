@@ -19,6 +19,14 @@ path = "src/bin/chage.rs"
 name = "passwd"
 path = "src/bin/passwd.rs"
 
+[[bin]]
+name = "chsh"
+path = "src/bin/chsh.rs"
+
+[[bin]]
+name = "chfn"
+path = "src/bin/chfn.rs"
+
 [dependencies]
 libc.workspace = true
 

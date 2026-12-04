@@ -33,14 +33,13 @@ the part of shadow where memory safety matters most.
 
 ## Status
 
-Phases 1 and 2 are done (PRs #2 and #3): the account files, `login.defs`, `--root`
-and `--prefix`, all of `chage`, and all of `passwd`: status reports, root's changes to
-an account, and changing a password through PAM (on a terminal through libpam_misc's
-conversation, or `--stdin`) or, with `--prefix`, directly with libcrypt and every
-`ENCRYPT_METHOD`. `chsh`, `chfn`, `newgrp`, `gpasswd`, `newuidmap` and `newgidmap` are
-next.
+Phases 1 to 3 are done (PRs #2 to #4): the account files, `login.defs`, `--root` and
+`--prefix`, and all of `chage`, `passwd`, `chsh` and `chfn`. `passwd` changes passwords
+through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or, with
+`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. `newgrp`, `gpasswd`,
+`newuidmap` and `newgidmap` are next.
 
-Everything matches C in about 310 differential cases: the same output, exit status,
+Everything matches C in about 400 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
 salts come from), the same lock, backup and rewrite steps (checked with strace), and
 the same terminal session for the interactive cases, run on a pseudo-terminal against
@@ -135,8 +134,11 @@ Two tiers, as in the earlier ports:
    with `passwd` installed setuid, with the entropy for salts fixed by an `LD_PRELOAD`
    shim (`tests/tools/fakerandom.c`) so the hashes compare. pam_wrapper's modules
    turned out not to be needed: the sandbox has its own `/etc/pam.d`.
-3. **`chsh` and `chfn`:** `/etc/shells` and the shell checks, `chfn`'s field validation
-   and `CHFN_RESTRICT`, and their PAM checks.
+3. **`chsh` and `chfn` (done, PR #4):** `/etc/shells` through glibc's `getusershell()`
+   and the shell checks, `chfn`'s fields, their validation and `CHFN_RESTRICT`, the
+   prompts, and the PAM check both make (`pam_authenticate()` and `pam_acct_mgmt()` for
+   the caller), tested as root and as users with the programs setuid, through hydra's
+   stack on a pseudo-terminal and through permissive and denying ones.
 4. **`newgrp`/`sg` and `gpasswd`:** group membership and group passwords, `gshadow`
    administrators and members, `sg`'s command handling, and the shell `newgrp` starts.
 5. **`newuidmap`/`newgidmap` and hostile input:** the subordinate id ranges, the map

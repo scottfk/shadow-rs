@@ -961,6 +961,8 @@ unsafe extern "C" {
         pamh: *mut *mut libc::c_void,
     ) -> c_int;
     fn pam_chauthtok(pamh: *mut libc::c_void, flags: c_int) -> c_int;
+    fn pam_authenticate(pamh: *mut libc::c_void, flags: c_int) -> c_int;
+    fn pam_acct_mgmt(pamh: *mut libc::c_void, flags: c_int) -> c_int;
     fn pam_end(pamh: *mut libc::c_void, status: c_int) -> c_int;
     fn pam_strerror(pamh: *mut libc::c_void, errnum: c_int) -> *const c_char;
 }
@@ -1070,6 +1072,18 @@ impl PamHandle {
     pub fn chauthtok(&mut self, flags: c_int) -> c_int {
         // SAFETY: h is a live handle.
         unsafe { pam_chauthtok(self.h, flags) }
+    }
+
+    /// `pam_authenticate(pamh, flags)`.
+    pub fn authenticate(&mut self, flags: c_int) -> c_int {
+        // SAFETY: h is a live handle.
+        unsafe { pam_authenticate(self.h, flags) }
+    }
+
+    /// `pam_acct_mgmt(pamh, flags)`.
+    pub fn acct_mgmt(&mut self, flags: c_int) -> c_int {
+        // SAFETY: h is a live handle.
+        unsafe { pam_acct_mgmt(self.h, flags) }
     }
 
     /// `pam_strerror(pamh, errnum)`.
@@ -1246,4 +1260,39 @@ pub fn readpassphrase(prompt: &[u8], bufsiz: usize, flags: c_int) -> Option<Vec<
             return Some(buf);
         }
     }
+}
+
+/// `pam_strerror(NULL, errnum)`, for when `pam_start()` left no handle (Linux-PAM
+/// doesn't look at it).
+pub fn pam_strerror_nohandle(errnum: c_int) -> Vec<u8> {
+    // SAFETY: Linux-PAM's pam_strerror() ignores the handle; the result is a static
+    // string, copied.
+    unsafe { bytes(pam_strerror(std::ptr::null_mut(), errnum)) }.unwrap_or_default()
+}
+
+/// The shells `getusershell()` lists (glibc reads `/etc/shells`, with its defaults
+/// when the file is missing), from `setusershell()` to `endusershell()`.
+pub fn usershells() -> Vec<Vec<u8>> {
+    unsafe extern "C" {
+        fn setusershell();
+        fn getusershell() -> *mut c_char;
+        fn endusershell();
+    }
+    let mut v = Vec::new();
+    // SAFETY: the glibc iteration; each string is copied before the next call.
+    unsafe {
+        setusershell();
+        while let Some(s) = bytes(getusershell()) {
+            v.push(s);
+        }
+        endusershell();
+    }
+    v
+}
+
+/// `access(path, mode) == 0` (with the real ids).
+pub fn access(path: &[u8], mode: c_int) -> bool {
+    let p = cstring(path);
+    // SAFETY: p is a valid C string.
+    unsafe { libc::access(p.as_ptr(), mode) == 0 }
 }

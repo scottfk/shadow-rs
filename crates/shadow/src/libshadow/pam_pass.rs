@@ -91,3 +91,45 @@ pub fn do_pam_passwd_non_interactive(pam_service: &str, username: &[u8], passwor
     h.end(sys::PAM_SUCCESS);
     i32::from(ret != sys::PAM_SUCCESS)
 }
+
+/// The PAM check `chsh` and `chfn` make in `check_perms()`: `pam_authenticate()`
+/// and `pam_acct_mgmt()` for the caller (from `getpwuid(getuid())`), with
+/// libpam_misc's conversation; exits 1 when either fails.
+pub fn check_perms_pam(prog: &str) {
+    const E_NOPERM: i32 = 1;
+    let pampw = sys::getpwuid(sys::getuid()).ok().flatten();
+    let Some(pampw) = pampw else {
+        crate::libshadow::stdio::err(&msg!(prog, ": Cannot determine your user name.\n"));
+        sys::exit(E_NOPERM);
+    };
+    let (h, mut retval) = match PamHandle::start(prog, &pampw.name, None) {
+        Ok(h) => (Some(h), sys::PAM_SUCCESS),
+        Err(r) => (None, r),
+    };
+    let mut h = h;
+    if retval == sys::PAM_SUCCESS
+        && let Some(h) = h.as_mut()
+    {
+        retval = h.authenticate(0);
+    }
+    if retval == sys::PAM_SUCCESS
+        && let Some(h) = h.as_mut()
+    {
+        retval = h.acct_mgmt(0);
+    }
+    if retval != sys::PAM_SUCCESS {
+        let e = match &h {
+            Some(h) => h.strerror(retval),
+            None => sys::pam_strerror_nohandle(retval),
+        };
+        crate::libshadow::stdio::err(&msg!(prog, ": PAM: ", &e, "\n"));
+        crate::libshadow::shadowlog::syslog(crate::libshadow::defines::LOG_ERR, &e);
+        if let Some(h) = h {
+            h.end(retval);
+        }
+        sys::exit(E_NOPERM);
+    }
+    if let Some(h) = h {
+        h.end(retval);
+    }
+}
