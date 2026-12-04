@@ -67,6 +67,8 @@ pub fn rust_binary(prog: &str) -> PathBuf {
         // sg is newgrp run under another name.
         "newgrp" | "sg" => env!("CARGO_BIN_EXE_newgrp"),
         "gpasswd" => env!("CARGO_BIN_EXE_gpasswd"),
+        "newuidmap" => env!("CARGO_BIN_EXE_newuidmap"),
+        "newgidmap" => env!("CARGO_BIN_EXE_newgidmap"),
         p => panic!("unknown program {p}"),
     };
     PathBuf::from(p)
@@ -108,6 +110,12 @@ pub fn ptyrun() -> PathBuf {
 pub fn fakerandom() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BUILT.get_or_init(|| build_tool("fakerandom.so", "tests/tools/fakerandom.c", &["-shared", "-fPIC"])).clone()
+}
+
+/// tests/tools/nsholder.c, a process in a new user namespace.
+pub fn nsholder() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_tool("nsholder", "tests/tools/nsholder.c", &[])).clone()
 }
 
 /// Where every run's `T` appears inside its sandbox.
@@ -170,6 +178,9 @@ pub struct Case {
     pub pty: Option<Vec<String>>,
     /// Compare password hashes in the account files as `$HASH` (setuid runs).
     pub mask_hashes: bool,
+    /// Start an `nsholder` as this uid:gid first; `@HOLDER@` in the arguments is its
+    /// pid, and what it saw of its namespace afterward is compared.
+    pub holder: Option<(u32, u32)>,
 }
 
 impl Case {
@@ -189,7 +200,20 @@ impl Case {
             dump: Vec::new(),
             pty: None,
             mask_hashes: false,
+            holder: None,
         }
+    }
+
+    /// Replace the arguments.
+    pub fn args_replace(mut self, args: &[&str]) -> Case {
+        self.args = args.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    /// Start a process in a new user namespace as `uid:gid` (`@HOLDER@` is its pid).
+    pub fn holder(mut self, uid: u32, gid: u32) -> Case {
+        self.holder = Some((uid, gid));
+        self
     }
 
     /// Compare password hashes as `$HASH`.
@@ -280,6 +304,8 @@ pub struct Outcome {
     pub ops: String,
     /// What the terminal showed, for a run on a pseudo-terminal.
     pub tty: String,
+    /// What the `nsholder` process saw of its user namespace.
+    pub maps: String,
     /// The account files of `/etc` afterward, by name (not compared: `files` has
     /// them).
     pub etc: std::collections::BTreeMap<String, Vec<u8>>,
@@ -460,7 +486,8 @@ pub fn q(s: &str) -> String {
 /// The pid-1 script.
 fn script(case: &Case, r: &Path) -> String {
     let at_t = |a: &String| a.replace("@T@", r.to_str().unwrap());
-    let args: Vec<String> = case.args.iter().map(|a| q(&at_t(a))).collect();
+    let args: Vec<String> =
+        case.args.iter().map(|a| if a == "@HOLDER@" { "\"$HPID\"".to_string() } else { q(&at_t(a)) }).collect();
     let mut env: Vec<String> =
         vec!["PATH=/usr/sbin:/usr/bin:/sbin:/bin".into(), format!("LD_PRELOAD={}/bin/fakerandom.so", r.display())];
     if !case.env.iter().any(|e| e.starts_with("LANG=") || e.starts_with("LC_ALL=")) {
@@ -482,7 +509,7 @@ for f in "$R"/hostetc/* "$R"/hostetc/.[!.]*; do
   if [ -L "$f" ]; then cp -P "$f" /etc/; else ln -s "$f" /etc/; fi
 done
 for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; do rm -f "/etc/$f"; done
-(cd "$R/etc" && for f in *; do [ -f "$f" ] || continue; cp "$f" "/etc/$f" && touch -d @1795608000 "/etc/$f"; done) || exit 95
+(cd "$R/etc" && for f in *; do [ -f "$f" ] || continue; rm -f "/etc/$f" && cp "$f" "/etc/$f" && touch -d @1795608000 "/etc/$f" || exit 95; done) || exit 95
 # A directory of the case's (pam.d) replaces the link with a copy of the host's.
 (cd "$R/etc" && for d in *; do [ -d "$d" ] || continue
   rm -f "/etc/$d"; mkdir -p "/etc/$d"; [ -d "$R/hostetc/$d" ] && cp -a "$R/hostetc/$d/." "/etc/$d/"
@@ -501,6 +528,16 @@ for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; 
     for l in &case.setup {
         s.push_str(&at_t(l));
         s.push('\n');
+    }
+    if let Some((u, g)) = case.holder {
+        s.push_str(&format!(
+            r#"mkdir -p "$R/out/hold" && chmod 1777 "$R/out/hold"
+"$R/bin/runas" {u} {g} - "$R/bin/nsholder" "$R/out/hold" &
+HOLDER=$!
+i=0; while [ ! -e "$R/out/hold/pid" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done
+HPID=$(cat "$R/out/hold/pid")
+"#
+        ));
     }
     let trace = !case.privileged();
     let mut cmd = String::new();
@@ -523,6 +560,7 @@ for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; 
     s.push_str(&format!(
         r#"(cd / && {cmd}"$R/x/{prog}" {args}) <"$R/stdin" >"$R/out/stdout" 2>"$R/out/stderr"
 echo "exit $?" >"$R/out/status"
+[ -n "${{HOLDER:-}}" ] && kill -USR1 "$HPID" && wait "$HOLDER"
 "#,
         prog = case.prog,
         args = args.join(" "),
@@ -795,6 +833,7 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     link(&runas(), "bin/runas");
     link(&ptyrun(), "bin/ptyrun");
     link(&fakerandom(), "bin/fakerandom.so");
+    link(&nsholder(), "bin/nsholder");
     if let Some(p) = &case.pty {
         std::fs::write(t.join("pty.script"), p.join("\n") + "\n").unwrap();
     }
@@ -853,6 +892,7 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
         files: normalize_tmp(&fix(render_files(&t, case.mask_hashes))),
         ops: render_ops(&read(&t, "out/strace"), &root_s),
         tty: normalize_suggestion(&fix(read(&t, "out/tty"))),
+        maps: read(&t, "out/hold/maps"),
         etc: std::fs::read_dir(t.join("out/etc"))
             .map(|d| {
                 d.flatten()
@@ -902,8 +942,8 @@ pub fn check_fixed(case: Case, c_ok: impl Fn(&Outcome) -> bool, expect: impl Fn(
 }
 
 fn compare(name: &str, c: &Outcome, r: &Outcome) {
-    if (&c.status, &c.stdout, &c.stderr, &c.syslog, &c.files, &c.ops, &c.tty)
-        == (&r.status, &r.stdout, &r.stderr, &r.syslog, &r.files, &r.ops, &r.tty)
+    if (&c.status, &c.stdout, &c.stderr, &c.syslog, &c.files, &c.ops, &c.tty, &c.maps)
+        == (&r.status, &r.stdout, &r.stderr, &r.syslog, &r.files, &r.ops, &r.tty, &r.maps)
     {
         return;
     }
@@ -931,5 +971,6 @@ fn compare(name: &str, c: &Outcome, r: &Outcome) {
     field("files", &c.files, &r.files);
     field("ops", &c.ops, &r.ops);
     field("tty", &c.tty, &r.tty);
+    field("maps", &c.maps, &r.maps);
     panic!("{msg}");
 }

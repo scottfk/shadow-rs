@@ -1565,3 +1565,123 @@ pub fn newline_and_exit(code: c_int) -> ! {
         libc::_exit(code)
     }
 }
+
+// --- newuidmap/newgidmap ---
+
+/// A `dlopen()`ed library.
+#[derive(Debug)]
+pub struct Dl {
+    h: *mut libc::c_void,
+}
+
+// SAFETY: the handle is only used from the one thread the programs run.
+unsafe impl Send for Dl {}
+// SAFETY: as above.
+unsafe impl Sync for Dl {}
+
+impl Dl {
+    /// `dlopen(name, RTLD_LAZY)`, or `dlerror()`'s text.
+    pub fn open(name: &[u8]) -> Result<Dl, Vec<u8>> {
+        let n = cstring(name);
+        // SAFETY: n is a valid C string; dlerror's result is copied at once.
+        unsafe {
+            let h = libc::dlopen(n.as_ptr(), libc::RTLD_LAZY);
+            if h.is_null() {
+                return Err(bytes(libc::dlerror()).unwrap_or_default());
+            }
+            Ok(Dl { h })
+        }
+    }
+
+    /// `dlsym(h, sym) != NULL`.
+    pub fn has(&self, sym: &str) -> bool {
+        let s = cstring(sym.as_bytes());
+        // SAFETY: h is a live handle, s a valid C string.
+        unsafe { !libc::dlsym(self.h, s.as_ptr()).is_null() }
+    }
+
+    /// The module's `shadow_subid_has_range()`: `Some(found)` when it succeeds.
+    pub fn subid_has_range(&self, owner: &[u8], start: u64, count: u64, idtype: c_int) -> Option<bool> {
+        type HasRange = unsafe extern "C" fn(*const c_char, libc::c_ulong, libc::c_ulong, c_int, *mut bool) -> c_int;
+        let s = cstring(b"shadow_subid_has_range");
+        let o = cstring(owner);
+        // SAFETY: the symbol has the libsubid plugin signature (subid.h); o is a valid
+        // C string and found a valid out-pointer.
+        unsafe {
+            let f = libc::dlsym(self.h, s.as_ptr());
+            if f.is_null() {
+                return None;
+            }
+            let f: HasRange = std::mem::transmute(f);
+            let mut found = false;
+            // SUBID_STATUS_SUCCESS is 0.
+            if f(o.as_ptr(), start, count, idtype, &mut found) == 0 { Some(found) } else { None }
+        }
+    }
+}
+
+/// `prctl(PR_SET_KEEPCAPS, 1) != -1`.
+pub fn prctl_keepcaps() -> bool {
+    // SAFETY: no memory involved.
+    unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1 as libc::c_ulong) != -1 }
+}
+
+/// `seteuid(uid) == 0`.
+pub fn seteuid(uid: uid_t) -> bool {
+    // SAFETY: no memory involved.
+    unsafe { libc::seteuid(uid) == 0 }
+}
+
+/// `capset()` with the first word of capabilities as both effective and permitted,
+/// the rest cleared (`_LINUX_CAPABILITY_VERSION_3`).
+pub fn capset_first(effective: u32) -> bool {
+    #[repr(C)]
+    struct Hdr {
+        version: u32,
+        pid: c_int,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Data {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    let hdr = Hdr { version: 0x2008_0522, pid: 0 };
+    let data =
+        [Data { effective, permitted: effective, inheritable: 0 }, Data { effective: 0, permitted: 0, inheritable: 0 }];
+    // SAFETY: the header and two data words, as capset(2) takes them.
+    unsafe { libc::syscall(libc::SYS_capset, &hdr, data.as_ptr()) == 0 }
+}
+
+/// `samedev_openat()`: `openat2(dirfd, path, {flags, RESOLVE_NO_XDEV |
+/// RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS})`; errno on failure.
+pub fn samedev_openat(dirfd: RawFd, path: &str, flags: c_int) -> Result<OwnedFd, c_int> {
+    #[repr(C)]
+    struct OpenHow {
+        flags: u64,
+        mode: u64,
+        resolve: u64,
+    }
+    let p = cstring(path.as_bytes());
+    let how = OpenHow { flags: flags as u64, mode: 0, resolve: 0x01 | 0x04 | 0x02 };
+    // SAFETY: p is a valid C string and how a valid open_how of its size.
+    let r = unsafe { libc::syscall(libc::SYS_openat2, dirfd, p.as_ptr(), &how, std::mem::size_of::<OpenHow>()) };
+    if r < 0 {
+        return Err(errno());
+    }
+    // SAFETY: r is a new descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(r as RawFd) })
+}
+
+/// `read(fd, buf)` into `n` bytes: `None` on error.
+pub fn read_up_to(fd: RawFd, n: usize) -> Option<Vec<u8>> {
+    let mut b = vec![0u8; n];
+    match read(fd, &mut b) {
+        Ok(k) => {
+            b.truncate(k);
+            Some(b)
+        }
+        Err(_) => None,
+    }
+}
