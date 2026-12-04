@@ -39,8 +39,8 @@ All six phases are done (PRs #2 to #8): the account files, `login.defs`, `--root
 ebuild (`contrib/gentoo`, `sys-apps/shadow-4.20.4_p9999`) that installs them over C's,
 rehearsed on the test VM. `passwd` changes passwords
 through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or, with
-`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. Running it on hydra is
-the next step, and scottfk's call.
+`--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. Since 2026-12-04 hydra
+runs it (see [below](#how-hydra-uses-it)).
 
 Everything matches C in about 900 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
@@ -68,6 +68,16 @@ to it), built as `sys-apps/shadow-4.20.4` builds it
 
 The reference build's eight programs import exactly the same symbols from libc,
 libcrypt, libpam and libpam_misc as the installed ones.
+
+### How hydra uses it
+
+Since 2026-12-04, hydra runs `sys-apps/shadow-4.20.4_p9999` from localrepo (USE="acl
+pam"): the eight programs are shadow-rs's, alongside hydra's other ports, with C's
+`useradd` and friends next to them. They're used every day: `passwd`, `chsh`, `chfn`
+and `chage` through hydra's PAM stack (system-auth with pam_passwdqc and pam_unix),
+and `newuidmap`/`newgidmap` by every user namespace that maps subordinate ids,
+including this project's own test sandboxes. The C build is kept as a binary package
+for going back.
 
 ## Layout
 
