@@ -1,6 +1,7 @@
 # Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 # 20261204 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261208 - Pin by masking sys-apps/shadow::gentoo instead of a version - Claude - scottfk
 
 # sys-apps/shadow 4.20.4 with its setuid and setgid programs replaced by
 # shadow-rs's (a strict-compatibility Rust port, built live from git): passwd,
@@ -9,8 +10,8 @@
 # that ebuild does it: useradd and friends, login, vipw, libsubid, the man
 # pages, login.defs and the PAM files.  The known differences from C are in
 # /usr/share/doc/${PF}/shadow-rs/{QUIRKS,SECURITY}.md.  shadow-rs ports 4.20.4
-# only; pin it with a package.mask of >sys-apps/shadow-4.20.4_p9999.  To go back
-# to C: emerge -1 =sys-apps/shadow-4.20.4, or from a binary package made with
+# only; keep Gentoo's builds out with a package.mask of
+# sys-apps/shadow::gentoo.  To go back to C, remove that mask, then emerge -1 =sys-apps/shadow-4.20.4, or from a binary package made with
 # quickpkg: emerge -1K --getbinpkg=n =sys-apps/shadow-4.20.4 (a quickpkg is
 # unsigned: with FEATURES=binpkg-request-signature, add
 # FEATURES=-binpkg-request-signature for this emerge).
@@ -266,7 +267,8 @@ pkg_postinst() {
 	elog "passwd, chsh, chfn, newgrp/sg, gpasswd, newuidmap, newgidmap and"
 	elog "chage are now shadow-rs's. Their known differences from C are in"
 	elog "${EROOT}/usr/share/doc/${PF}/shadow-rs/{QUIRKS,SECURITY}.md*."
-	elog "To go back, emerge the C release: emerge -1 =sys-apps/shadow-4.20.4"
+	elog "To go back, remove any package.mask of sys-apps/shadow::gentoo and"
+	elog "emerge the C release: emerge -1 =sys-apps/shadow-4.20.4"
 	elog "(or emerge -1K --getbinpkg=n =sys-apps/shadow-4.20.4 from a quickpkg,"
 	elog "with FEATURES=-binpkg-request-signature if binary packages must be signed)."
 }
