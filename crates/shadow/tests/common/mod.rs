@@ -729,6 +729,54 @@ pub fn mask_hashes(s: &str) -> String {
     out
 }
 
+/// `strace -f`'s log as one call per line, without the pids. A call another process
+/// interrupted (`<unfinished ...>`, then `<... NAME resumed>`) is joined back up,
+/// where it started. Each process's calls are listed together, the processes in the
+/// order they first appear: the order between processes is the scheduler's, so it
+/// can't be compared.
+fn strace_calls(log: &str) -> Vec<String> {
+    let mut order: Vec<&str> = Vec::new();
+    let mut calls: std::collections::HashMap<&str, Vec<String>> = std::collections::HashMap::new();
+    let mut unfinished: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for l in log.lines() {
+        // "PID syscall(...)"; a line without a pid goes with the others without one.
+        let (pid, rest) = match l.split_once(' ') {
+            Some((p, r)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (p, r),
+            _ => ("", l),
+        };
+        let list = calls.entry(pid).or_insert_with(|| {
+            order.push(pid);
+            Vec::new()
+        });
+        if let Some(head) = rest.strip_suffix(" <unfinished ...>") {
+            unfinished.insert(pid, list.len());
+            list.push(head.to_string());
+        } else if let Some(r) = rest.trim_start().strip_prefix("<... ")
+            && let Some(i) = r.find(" resumed>")
+            && let Some(k) = unfinished.remove(pid)
+        {
+            list[k].push_str(&r[i + " resumed>".len()..]);
+        } else {
+            list.push(rest.to_string());
+        }
+    }
+    order.iter().flat_map(|p| calls.remove(p).unwrap_or_default()).map(|l| unpad(&l)).collect()
+}
+
+/// strace pads short calls so their results line up (`unlink(...)      = 0`), and a
+/// joined call has the padding of its `resumed` half: one space before the `=`.
+fn unpad(l: &str) -> String {
+    let mut i = l.len();
+    while let Some(j) = l[..i].rfind(')') {
+        let after = &l[j + 1..];
+        if after.starts_with(' ') && after.trim_start().starts_with("= ") {
+            return format!("{} {}", &l[..j + 1], after.trim_start());
+        }
+        i = j;
+    }
+    l.to_string()
+}
+
 /// The strace log, cut to the operations on the account files, with descriptors and
 /// temporary names normalized.
 fn render_ops(log: &str, root: &str) -> String {
@@ -738,9 +786,7 @@ fn render_ops(log: &str, root: &str) -> String {
             .any(|f| l.contains(f))
     };
     let mut out = Vec::new();
-    for l in log.lines() {
-        // "PID syscall(...)": drop the pid.
-        let l = l.split_once(' ').map_or(l, |(p, rest)| if p.chars().all(|c| c.is_ascii_digit()) { rest } else { l });
+    for l in strace_calls(log) {
         let mut l = l.replace(root, "@T@");
         // Writes only to a lock file in the making (`<file>.<pid>`): what goes into the
         // account files themselves is in `files`, and C writes them in other chunks.
@@ -1038,4 +1084,39 @@ fn compare(name: &str, c: &Outcome, r: &Outcome) {
     field("tty", &c.tty, &r.tty);
     field("maps", &c.maps, &r.maps);
     panic!("{msg}");
+}
+
+#[cfg(test)]
+mod harness_tests {
+    use super::strace_calls;
+
+    /// The log behind a flaky `hostile_dangling_shadow_sg` (#19): an `openat()` split by
+    /// another process's line, and the two processes interleaved.
+    #[test]
+    fn strace_split_calls_are_joined() {
+        let split = "7 openat(AT_FDCWD</>, \"/etc/passwd\", O_RDONLY) = 3</etc/passwd>\n\
+                     7 openat(AT_FDCWD</>, \"/etc/group\", O_RDONLY <unfinished ...>\n\
+                     8 write(1</dev/null>, \"x\", 1)       = 1\n\
+                     7 <... openat resumed>)             = 4</etc/group>\n\
+                     8 unlink(\"/etc/x\")                  = 0\n\
+                     7 openat(AT_FDCWD</>, \"/etc/passwd\", O_RDONLY) = 5</etc/passwd>\n";
+        let whole = "8 write(1</dev/null>, \"x\", 1) = 1\n\
+                     7 openat(AT_FDCWD</>, \"/etc/passwd\", O_RDONLY) = 3</etc/passwd>\n\
+                     7 openat(AT_FDCWD</>, \"/etc/group\", O_RDONLY) = 4</etc/group>\n\
+                     7 openat(AT_FDCWD</>, \"/etc/passwd\", O_RDONLY) = 5</etc/passwd>\n\
+                     8 unlink(\"/etc/x\") = 0\n";
+        let want = vec![
+            "openat(AT_FDCWD</>, \"/etc/passwd\", O_RDONLY) = 3</etc/passwd>",
+            "openat(AT_FDCWD</>, \"/etc/group\", O_RDONLY) = 4</etc/group>",
+            "openat(AT_FDCWD</>, \"/etc/passwd\", O_RDONLY) = 5</etc/passwd>",
+            "write(1</dev/null>, \"x\", 1) = 1",
+            "unlink(\"/etc/x\") = 0",
+        ];
+        assert_eq!(strace_calls(split), want);
+        // Process 8 shows up first here, so its calls come first; within each process
+        // the order is kept.
+        let got = strace_calls(whole);
+        assert_eq!(got[..2], [want[3], want[4]]);
+        assert_eq!(got[2..], want[..3]);
+    }
 }
