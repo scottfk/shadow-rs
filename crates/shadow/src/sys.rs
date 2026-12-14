@@ -46,7 +46,7 @@ unsafe extern "C" {
     static mut optarg: *mut c_char;
     fn getopt_long(
         argc: c_int,
-        argv: *const *mut c_char,
+        argv: *mut *mut c_char,
         optstring: *const c_char,
         longopts: *const COption,
         longindex: *mut c_int,
@@ -451,12 +451,16 @@ impl Getopt {
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<(c_int, Option<Vec<u8>>)> {
         let argc = (self.argv.len() - 1) as c_int;
-        // SAFETY: argv is a NULL-terminated array of pointers to strings owned by self
-        // (getopt_long only permutes the pointers); opts and longopts are valid and
-        // terminated. optarg points into one of those strings.
+        // getopt_long() writes to the array (it permutes the pointers, as glibc does
+        // unless POSIXLY_CORRECT is set), so the pointer has to come from a mutable
+        // borrow: writing through Vec::as_ptr() is undefined behavior.
+        let argv = self.argv.as_mut_ptr();
+        // SAFETY: argv is a NULL-terminated array of pointers to strings owned by self,
+        // borrowed mutably for the call (getopt_long only permutes the pointers, never
+        // the strings); opts and longopts are valid and terminated. optarg points into
+        // one of those strings.
         unsafe {
-            let c =
-                getopt_long(argc, self.argv.as_ptr(), self.opts.as_ptr(), self.longopts.as_ptr(), std::ptr::null_mut());
+            let c = getopt_long(argc, argv, self.opts.as_ptr(), self.longopts.as_ptr(), std::ptr::null_mut());
             if c == -1 {
                 return None;
             }
@@ -1022,8 +1026,9 @@ unsafe extern "C" fn rust_conv(
     resp: *mut *mut PamResponse,
     appdata: *mut libc::c_void,
 ) -> c_int {
-    // SAFETY: appdata is the &mut Box<Converse> PamHandle::start() passed, alive for
-    // the handle's life; msg holds num_msg valid message pointers (Linux-PAM's
+    // SAFETY: appdata is the Box<Converse> PamHandle::start() allocated, alive until
+    // the handle is dropped after pam_end(), and reached only through this pointer
+    // while libpam runs it; msg holds num_msg valid message pointers (Linux-PAM's
     // layout); resp is a valid out-pointer.
     unsafe {
         if num_msg <= 0 {
@@ -1062,10 +1067,16 @@ unsafe extern "C" fn rust_conv(
 }
 
 /// A PAM handle.
+///
+/// libpam keeps `conv` and its `appdata_ptr` (`rust`) until `pam_end()`, so both are
+/// heap allocations owned through raw pointers (from `Box::into_raw()`): moving the
+/// handle moves only the pointers, and no `Box` is left whose uniqueness a later
+/// access through libpam's copy would violate. They're freed after `pam_end()`.
 pub struct PamHandle {
     h: *mut libc::c_void,
-    _conv: Box<PamConv>,
-    _rust: Option<Box<Box<Converse>>>,
+    conv: *mut PamConv,
+    /// Null with libpam_misc's conversation.
+    rust: *mut Box<Converse>,
 }
 
 impl std::fmt::Debug for PamHandle {
@@ -1080,19 +1091,24 @@ impl PamHandle {
     pub fn start(service: &str, user: &[u8], rust: Option<Box<Converse>>) -> Result<PamHandle, c_int> {
         let s = cstring(service.as_bytes());
         let u = cstring(user);
-        let mut rust = rust.map(Box::new);
-        let conv = Box::new(match rust.as_mut() {
-            None => PamConv { conv: Some(misc_conv), appdata_ptr: std::ptr::null_mut() },
-            Some(b) => PamConv { conv: Some(rust_conv), appdata_ptr: (&mut **b as *mut Box<Converse>).cast() },
-        });
-        let mut h = std::ptr::null_mut();
+        let rust: *mut Box<Converse> = rust.map_or(std::ptr::null_mut(), |r| Box::into_raw(Box::new(r)));
+        let conv = Box::into_raw(Box::new(if rust.is_null() {
+            PamConv { conv: Some(misc_conv), appdata_ptr: std::ptr::null_mut() }
+        } else {
+            PamConv { conv: Some(rust_conv), appdata_ptr: rust.cast() }
+        }));
+        // From here on the handle owns conv and rust, and frees them when dropped.
+        let mut handle = PamHandle { h: std::ptr::null_mut(), conv, rust };
         // SAFETY: s and u are valid C strings; conv (and what its appdata points to)
-        // is boxed and kept in the handle; h receives the handle.
-        let r = unsafe { pam_start(s.as_ptr(), u.as_ptr(), &*conv, &mut h) };
+        // stays allocated until the handle is dropped, after pam_end(); h receives the
+        // handle.
+        let r = unsafe { pam_start(s.as_ptr(), u.as_ptr(), handle.conv, &mut handle.h) };
         if r != PAM_SUCCESS {
+            // pam_start() leaves no handle behind on failure.
+            handle.h = std::ptr::null_mut();
             return Err(r);
         }
-        Ok(PamHandle { h, _conv: conv, _rust: rust })
+        Ok(handle)
     }
 
     /// `pam_chauthtok(pamh, flags)`.
@@ -1119,10 +1135,32 @@ impl PamHandle {
         unsafe { bytes(pam_strerror(self.h, errnum)) }.unwrap_or_default()
     }
 
-    /// `pam_end(pamh, status)`.
-    pub fn end(self, status: c_int) -> c_int {
-        // SAFETY: h is a live handle, ended once (self is consumed).
-        unsafe { pam_end(self.h, status) }
+    /// `pam_end(pamh, status)`; the conversation is freed afterward.
+    pub fn end(mut self, status: c_int) -> c_int {
+        // SAFETY: h is a live handle, ended once (self is consumed, and h cleared so
+        // the drop doesn't see it again).
+        let r = unsafe { pam_end(self.h, status) };
+        self.h = std::ptr::null_mut();
+        r
+    }
+}
+
+impl Drop for PamHandle {
+    fn drop(&mut self) {
+        if !self.h.is_null() {
+            // Never ended: libpam may still use the conversation (a module's cleanup
+            // at exit, say), so leave it allocated rather than free it under libpam.
+            return;
+        }
+        // SAFETY: both came from Box::into_raw() in start() and are freed only here,
+        // once; libpam no longer holds them (pam_end() was called, or pam_start()
+        // failed).
+        unsafe {
+            drop(Box::from_raw(self.conv));
+            if !self.rust.is_null() {
+                drop(Box::from_raw(self.rust));
+            }
+        }
     }
 }
 
@@ -1607,9 +1645,10 @@ pub struct Dl {
     h: *mut libc::c_void,
 }
 
-// SAFETY: the handle is only used from the one thread the programs run.
+// SAFETY: a dlopen() handle isn't tied to a thread, and glibc's dlsym() may be called
+// on it from any thread (it's only ever read).
 unsafe impl Send for Dl {}
-// SAFETY: as above.
+// SAFETY: as above: &Dl only reaches dlsym().
 unsafe impl Sync for Dl {}
 
 impl Dl {
