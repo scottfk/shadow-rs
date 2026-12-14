@@ -1016,8 +1016,11 @@ pub struct PamMsg {
 }
 
 /// A Rust conversation: answers (a response or none) for every message, or `Err` for
-/// `PAM_CONV_ERR`.
-pub type Converse = dyn FnMut(&[PamMsg]) -> Result<Vec<Option<Vec<u8>>>, ()>;
+/// `PAM_CONV_ERR`. The answers are passwords, so they're [`Pass`]es, cleared when
+/// dropped (on the `Err` path too).
+///
+/// [`Pass`]: crate::libshadow::agetpass::Pass
+pub type Converse = dyn FnMut(&[PamMsg]) -> Result<Vec<Option<crate::libshadow::agetpass::Pass>>, ()>;
 
 /// The `pam_conv` function that calls a [`Converse`] (its `appdata_ptr`).
 unsafe extern "C" fn rust_conv(
@@ -1054,13 +1057,22 @@ unsafe extern "C" fn rust_conv(
             let p = &mut *r.add(i);
             p.resp_retcode = 0;
             p.resp = match a {
+                // strdup() of the answer as a C string, copied straight into libpam's
+                // buffer: no intermediate copy is left behind in freed memory.
                 Some(v) => {
-                    let c = cstring(v);
-                    libc::strdup(c.as_ptr())
+                    let v = crate::libshadow::strtok::c_str(&v.0);
+                    let d = libc::malloc(v.len() + 1).cast::<u8>();
+                    if !d.is_null() {
+                        std::ptr::copy_nonoverlapping(v.as_ptr(), d, v.len());
+                        *d.add(v.len()) = 0;
+                    }
+                    d.cast()
                 }
                 None => std::ptr::null_mut(),
             };
         }
+        // The answers (passwords) are cleared as they're dropped here.
+        drop(answers);
         *resp = r;
         PAM_SUCCESS
     }

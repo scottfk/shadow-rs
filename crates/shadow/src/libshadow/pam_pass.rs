@@ -47,7 +47,7 @@ fn ni_conv(password: Vec<u8>) -> Box<sys::Converse> {
                     log(&msg!(log_get_progname(), ": PAM modules requesting echoing are not supported.\n"));
                     return Err(());
                 }
-                sys::PAM_PROMPT_ECHO_OFF => answers.push(Some(password.0.clone())),
+                sys::PAM_PROMPT_ECHO_OFF => answers.push(Some(crate::libshadow::agetpass::Pass(password.0.clone()))),
                 sys::PAM_ERROR_MSG => {
                     let Some(t) = &m.msg else { return Err(()) };
                     log(&msg!(t, "\n"));
