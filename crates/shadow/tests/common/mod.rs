@@ -539,7 +539,10 @@ for f in "$R"/hostetc/* "$R"/hostetc/.[!.]*; do
   [ -e "$f" ] || [ -L "$f" ] || continue
   if [ -L "$f" ]; then cp -P "$f" /etc/; else ln -s "$f" /etc/; fi
 done
-for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; do rm -f "/etc/$f"; done
+# The host's account files go, with their backups and locks: links to the host's
+# root-owned backups would stand in for the case's own.
+for f in passwd shadow group gshadow subuid subgid; do rm -f "/etc/$f" "/etc/$f-" "/etc/$f.lock"; done
+for f in login.defs shells .pwd.lock; do rm -f "/etc/$f"; done
 (cd "$R/etc" && for f in *; do [ -f "$f" ] || continue; rm -f "/etc/$f" && cp "$f" "/etc/$f" && touch -d @1795608000 "/etc/$f" || exit 95; done) || exit 95
 # A directory of the case's (pam.d) replaces the link with a copy of the host's.
 (cd "$R/etc" && for d in *; do [ -d "$d" ] || continue
@@ -556,9 +559,12 @@ for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; 
         o = case.owner,
         m = case.mode
     ));
+    // Every setup command has to work: one that fails silently would leave both
+    // implementations to agree on a case that isn't the one described.
     for l in &case.setup {
+        s.push_str("{\n");
         s.push_str(&at_t(l));
-        s.push('\n');
+        s.push_str("\n} || exit 97\n");
     }
     if let Some((u, g)) = case.holder {
         s.push_str(&format!(
@@ -566,7 +572,7 @@ for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; 
 "$R/bin/runas" {u} {g} - "$R/bin/nsholder" "$R/out/hold" &
 HOLDER=$!
 i=0; while [ ! -e "$R/out/hold/pid" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done
-HPID=$(cat "$R/out/hold/pid")
+HPID=$(cat "$R/out/hold/pid") || exit 99
 "#
         ));
     }
@@ -944,6 +950,22 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     }
 }
 
+/// The statuses the harness's own tools exit with when they, not the program, fail:
+/// runas and nsholder 120-123, ptyrun 124 (an `expect` timed out, or the program
+/// outlived the script by 10 s) and 125 (a script line it doesn't know).
+const HARNESS_STATUSES: &[&str] = &["exit 120", "exit 121", "exit 122", "exit 123", "exit 124", "exit 125"];
+
+/// A case whose C run ended in a harness failure tests nothing: both sides fail the
+/// same way, whatever the port does. Fail it instead.
+fn assert_ran(name: &str, c: &Outcome) {
+    assert!(
+        !HARNESS_STATUSES.contains(&c.status.as_str()),
+        "case {name}: the C run ended with {} (a harness failure, see HARNESS_STATUSES), \
+         so the case doesn't test what it describes:\n{c:#?}",
+        c.status
+    );
+}
+
 /// Run both and compare; returns the C outcome.
 pub fn check(case: Case) -> Outcome {
     let c = run(&case, "c", &reference_binary(&case.prog));
@@ -951,6 +973,7 @@ pub fn check(case: Case) -> Outcome {
     if std::env::var_os("SHADOW_DIFF_SHOW").is_some() {
         eprintln!("=== {} ===\n{c:#?}", case.name);
     }
+    assert_ran(&case.name, &c);
     compare(&case.name, &c, &r);
     c
 }
@@ -972,6 +995,7 @@ pub fn check_fixed(case: Case, c_ok: impl Fn(&Outcome) -> bool, expect: impl Fn(
             o.etc_text("shadow")
         )
     };
+    assert_ran(&case.name, &c);
     assert!(c_ok(&c), "case {}: C no longer shows the bug the port fixes:\n{}", case.name, brief(&c));
     assert!(
         expect(&c, &r),

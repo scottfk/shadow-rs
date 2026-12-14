@@ -74,9 +74,17 @@ fn pam_interactive_root() {
         Case::new("passwd_pam_root_eof", "passwd", &["alice"]).pam("passwd", UNIX),
         &["expect ew password: ".into(), "eof".into()],
     ));
+    // pwd_init() ignores SIGINT (and SIGQUIT, SIGTERM, ...): the program carries on
+    // and takes the password typed after the ^C.
     check(pty(
         Case::new("passwd_pam_root_interrupt", "passwd", &["alice"]).pam("passwd", UNIX),
-        &["expect ew password: ".into(), "signal INT".into()],
+        &[
+            "expect ew password: ".to_string(),
+            "signal INT".into(),
+            format!("send {NEW}\\n"),
+            "expect ew password: ".into(),
+            format!("send {NEW}\\n"),
+        ],
     ));
     check(pty(Case::new("passwd_pam_root_permit", "passwd", &["alice"]).pam("passwd", PERMIT), &[]));
     check(
@@ -89,20 +97,28 @@ fn pam_interactive_root() {
 
 #[test]
 fn pam_keep_tokens() {
-    // alice's password expired long ago (last change 20100, maximum 90); root's
-    // hasn't (maximum 99999).
+    // With -k (PAM_CHANGE_EXPIRED_AUTHTOK) pam_unix asks even root for the current
+    // password, then changes it only when it must be changed (last change 0, or
+    // between the maximum age and the end of the inactive period): otherwise "Your
+    // password is not expired." alice's account itself expired (day 20500), so hers
+    // is refused too; dave with a last change of 0 goes through.
     check(pty(
         Case::new("passwd_pam_keep_alice", "passwd", &["-k", "alice"]).pam("passwd", UNIX),
-        &new_twice("ew password: ", "ew password: ", NEW, NEW),
+        &["expect Current password: ".into(), "send alice-pw1\\n".into(), "expect unchanged".into()],
     ));
-    // Not expired: pam_unix still asks for the current password first.
     check(pty(
-        Case::new("passwd_pam_keep_root", "passwd", &["-k", "root"]).pam("passwd", UNIX),
+        Case::new("passwd_pam_keep_forced", "passwd", &["-k", "dave"])
+            .pam("passwd", UNIX)
+            .setup("sed -i 's/^dave:\\([^:]*\\):[0-9]*:/dave:\\1:0:/' /etc/shadow"),
         &[
-            vec!["expect Current password: ".to_string(), "send root-pw1\\n".into()],
+            vec!["expect Current password: ".to_string(), "send dave-pw1\\n".into()],
             new_twice("ew password: ", "ew password: ", NEW, NEW),
         ]
         .concat(),
+    ));
+    check(pty(
+        Case::new("passwd_pam_keep_root", "passwd", &["-k", "root"]).pam("passwd", UNIX),
+        &["expect Current password: ".into(), "send root-pw1\\n".into(), "expect unchanged".into()],
     ));
     check(pty(
         Case::new("passwd_pam_keep_dave", "passwd", &["-k", "dave"]).pam("passwd", UNIX),
