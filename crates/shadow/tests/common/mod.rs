@@ -539,7 +539,10 @@ for f in "$R"/hostetc/* "$R"/hostetc/.[!.]*; do
   [ -e "$f" ] || [ -L "$f" ] || continue
   if [ -L "$f" ]; then cp -P "$f" /etc/; else ln -s "$f" /etc/; fi
 done
-for f in passwd shadow group gshadow subuid subgid login.defs shells .pwd.lock; do rm -f "/etc/$f"; done
+# The host's account files go, with their backups and locks: links to the host's
+# root-owned backups would stand in for the case's own.
+for f in passwd shadow group gshadow subuid subgid; do rm -f "/etc/$f" "/etc/$f-" "/etc/$f.lock"; done
+for f in login.defs shells .pwd.lock; do rm -f "/etc/$f"; done
 (cd "$R/etc" && for f in *; do [ -f "$f" ] || continue; rm -f "/etc/$f" && cp "$f" "/etc/$f" && touch -d @1795608000 "/etc/$f" || exit 95; done) || exit 95
 # A directory of the case's (pam.d) replaces the link with a copy of the host's.
 (cd "$R/etc" && for d in *; do [ -d "$d" ] || continue
