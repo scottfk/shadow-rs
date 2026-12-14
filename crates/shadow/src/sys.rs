@@ -146,8 +146,8 @@ pub fn kill(pid: pid_t, sig: c_int) -> bool {
     unsafe { libc::kill(pid, sig) == 0 }
 }
 
-/// Functions `exit()` runs first, last registered first (C's `atexit()`), while the
-/// port's thread-locals are still alive.
+/// Functions `exit()` runs first, last registered first (C's `atexit()`). The port's
+/// thread-locals are never destroyed (see [`exit`]), so the hooks can use them.
 static EXIT_HOOKS: std::sync::Mutex<Vec<fn()>> = std::sync::Mutex::new(Vec::new());
 
 /// `atexit(f)`.
@@ -155,6 +155,14 @@ pub fn atexit(f: fn()) {
     EXIT_HOOKS.lock().unwrap_or_else(|e| e.into_inner()).push(f);
 }
 
+/// `exit(code)`: the [`atexit`] hooks (last registered first), the port's streams,
+/// then glibc's `exit()`.
+///
+/// glibc's `exit()` also runs the thread's Rust TLS destructors, and an `exit()` can
+/// come from deep inside a `with(|db| ...)` borrow. So the port's thread-locals are
+/// `ManuallyDrop` and register none (C frees nothing at exit either). Code that can
+/// exit (a first read of `login.defs`) must run outside the databases' borrows too:
+/// the hooks (gpasswd's cleanups) take those borrows again.
 pub fn exit(code: c_int) -> ! {
     let hooks: Vec<fn()> = std::mem::take(&mut *EXIT_HOOKS.lock().unwrap_or_else(|e| e.into_inner()));
     for h in hooks.iter().rev() {

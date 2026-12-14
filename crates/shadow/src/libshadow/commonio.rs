@@ -478,13 +478,20 @@ impl<T: Entry> CommonioDb<T> {
             && !hook(self)
         {
             let e = sys::errno();
-            self.entries.clear();
-            self.fp = None;
+            self.abandon_open();
             sys::set_errno(e);
             return 0;
         }
         self.isopen = true;
         1
+    }
+
+    /// What `commonio_open()` does when its hook fails: the entries go and the file
+    /// is closed (for a hook run after [`open`](Self::open), as `gr_open()` does).
+    pub fn abandon_open(&mut self) {
+        self.entries.clear();
+        self.fp = None;
+        self.isopen = false;
     }
 
     /// `write_all()`: the file's new contents, or `None` when an entry can't be

@@ -5,6 +5,7 @@
 //! nothing and says nothing.
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 
 use crate::libshadow::atoi;
 use crate::libshadow::defines::LOG_CRIT;
@@ -122,11 +123,12 @@ struct Defs {
 }
 
 thread_local! {
-    static DEFS: RefCell<Defs> = RefCell::new(Defs {
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static DEFS: ManuallyDrop<RefCell<Defs>> = ManuallyDrop::new(RefCell::new(Defs {
         fname: b"/etc/login.defs".to_vec(),
         loaded: false,
         values: vec![None; DEF_TABLE.len()],
-    });
+    }));
 }
 
 /// `def_find()`: the slot of `name`, or `None` (with the message for an unknown key).

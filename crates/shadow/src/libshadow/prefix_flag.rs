@@ -2,6 +2,7 @@
 //! prefix (with glibc's `fget*ent()`) instead of asking NSS.
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 
 use crate::glibc::{self, Passwd, Spwd};
 use crate::libshadow::defines::{
@@ -22,7 +23,8 @@ struct Prefix {
 }
 
 thread_local! {
-    static PREFIX: RefCell<Prefix> = RefCell::new(Prefix::default());
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static PREFIX: ManuallyDrop<RefCell<Prefix>> = ManuallyDrop::new(RefCell::new(Prefix::default()));
 }
 
 /// `xaprintf("%s/%s", prefix, file)`.

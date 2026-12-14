@@ -2,6 +2,7 @@
 //! range checks `newuidmap` and `newgidmap` make.
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 
 use crate::libshadow::atoi::{get_uid, strtou_noneg};
 use crate::libshadow::commonio::{CommonioDb, Entry};
@@ -60,8 +61,9 @@ impl Entry for SubordinateRange {
 }
 
 thread_local! {
-    static SUBUID_DB: RefCell<CommonioDb<SubordinateRange>> = RefCell::new(CommonioDb::new(SUBUID_FILE, 0o644));
-    static SUBGID_DB: RefCell<CommonioDb<SubordinateRange>> = RefCell::new(CommonioDb::new(SUBGID_FILE, 0o644));
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static SUBUID_DB: ManuallyDrop<RefCell<CommonioDb<SubordinateRange>>> = ManuallyDrop::new(RefCell::new(CommonioDb::new(SUBUID_FILE, 0o644)));
+    static SUBGID_DB: ManuallyDrop<RefCell<CommonioDb<SubordinateRange>>> = ManuallyDrop::new(RefCell::new(CommonioDb::new(SUBGID_FILE, 0o644)));
 }
 
 /// Which file.

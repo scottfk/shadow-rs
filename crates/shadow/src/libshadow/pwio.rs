@@ -1,6 +1,7 @@
 //! `lib/pwio.c` and `lib/shadow/passwd/sgetpwent.c`: `/etc/passwd` through commonio.
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 
 use crate::glibc::{self, Passwd};
 use crate::libshadow::atoi::{get_gid, get_uid};
@@ -62,7 +63,8 @@ impl Entry for Passwd {
 }
 
 thread_local! {
-    static PASSWD_DB: RefCell<CommonioDb<Passwd>> = RefCell::new(CommonioDb::new(PASSWD_FILE, 0o644));
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static PASSWD_DB: ManuallyDrop<RefCell<CommonioDb<Passwd>>> = ManuallyDrop::new(RefCell::new(CommonioDb::new(PASSWD_FILE, 0o644)));
 }
 
 /// Run `f` on the passwd database.

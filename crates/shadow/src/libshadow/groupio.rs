@@ -1,6 +1,7 @@
 //! `lib/groupio.c` and `lib/shadow/group/sgetgrent.c`: `/etc/group` through commonio.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 
 use crate::glibc::{self, Group};
 use crate::libshadow::atoi::get_gid;
@@ -9,6 +10,7 @@ use crate::libshadow::defines::GROUP_FILE;
 use crate::libshadow::fields::valid_field;
 use crate::libshadow::getdef::getdef_unum;
 use crate::libshadow::strtok::{astrsep2ls, c_str, stpsep, strsep2arr_exact};
+use crate::sys;
 
 /// `sgetgrent()`: exactly four fields, with a gid; the members split at commas, an
 /// empty last one dropped.
@@ -71,8 +73,11 @@ fn merge_group_entries(gr1: &mut CommonioEntry<Group>, gr2: &CommonioEntry<Group
 
 /// `group_open_hook()`: with `MAX_MEMBERS_PER_GROUP` set, entries with the same name,
 /// password and gid are merged into the first.
-fn group_open_hook(db: &mut CommonioDb<Group>) -> bool {
-    let max_members = getdef_unum("MAX_MEMBERS_PER_GROUP", 0);
+///
+/// [`gr_open`] runs it after the open, outside the database's borrow, with
+/// `max_members` read there: reading `login.defs` for the first time can `exit()`,
+/// and gpasswd's cleanups then unlock the group file, which takes the borrow again.
+fn group_open_hook(db: &mut CommonioDb<Group>, max_members: u32) -> bool {
     if max_members == 0 {
         return true;
     }
@@ -117,8 +122,10 @@ fn split_groups(db: &mut CommonioDb<Group>, max_members: u32) -> bool {
     true
 }
 
+/// `group_close_hook()`, with `MAX_MEMBERS_PER_GROUP` as [`gr_close`] read it,
+/// outside the database's borrow (see [`group_open_hook`]).
 fn group_close_hook(db: &mut CommonioDb<Group>) -> bool {
-    let max_members = getdef_unum("MAX_MEMBERS_PER_GROUP", 0);
+    let max_members = CLOSE_MAX_MEMBERS.get();
     if max_members == 0 {
         return true;
     }
@@ -126,12 +133,15 @@ fn group_close_hook(db: &mut CommonioDb<Group>) -> bool {
 }
 
 thread_local! {
-    static GROUP_DB: RefCell<CommonioDb<Group>> = RefCell::new({
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static GROUP_DB: ManuallyDrop<RefCell<CommonioDb<Group>>> = ManuallyDrop::new(RefCell::new({
         let mut d = CommonioDb::new(GROUP_FILE, 0o644);
-        d.open_hook = Some(group_open_hook);
+        // group_open_hook() is run by gr_open().
         d.close_hook = Some(group_close_hook);
         d
-    });
+    }));
+    /// `MAX_MEMBERS_PER_GROUP` for [`group_close_hook`], read by [`gr_close`].
+    static CLOSE_MAX_MEMBERS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Run `f` on the group database.
@@ -151,8 +161,24 @@ pub fn gr_lock() -> i32 {
     with(|d| d.lock())
 }
 
+/// `gr_open()`: `commonio_open()`, then `group_open_hook()` as its `cio_open_hook`
+/// (the last thing it does), here outside the borrow with `login.defs` read in
+/// between, as in C.
 pub fn gr_open(mode: i32) -> i32 {
-    with(|d| d.open(mode))
+    if with(|d| d.open(mode)) == 0 {
+        return 0;
+    }
+    let max_members = getdef_unum("MAX_MEMBERS_PER_GROUP", 0);
+    with(|d| {
+        if group_open_hook(d, max_members) {
+            return 1;
+        }
+        // commonio_open()'s failed hook: the entries go and the file is closed.
+        let e = sys::errno();
+        d.abandon_open();
+        sys::set_errno(e);
+        0
+    })
 }
 
 pub fn gr_locate(name: &[u8]) -> Option<Group> {
@@ -163,7 +189,13 @@ pub fn gr_update(gr: &Group) -> i32 {
     with(|d| d.update(gr))
 }
 
+/// `gr_close()`: `commonio_close()` runs `group_close_hook()` only when it's to
+/// write the file, as the first thing then; `login.defs` is read for it here, before
+/// the borrow, which is the same point in C's order.
 pub fn gr_close() -> i32 {
+    if with(|d| d.isopen && d.changed && !d.readonly) {
+        CLOSE_MAX_MEMBERS.set(getdef_unum("MAX_MEMBERS_PER_GROUP", 0));
+    }
     with(|d| d.close())
 }
 
