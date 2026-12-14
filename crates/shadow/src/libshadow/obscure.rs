@@ -1,6 +1,7 @@
 //! `lib/obscure.c`: password strength checks (with PAM, `OBSCURE_CHECKS_ENAB` and
 //! `PASS_MIN_LEN` are PAM's business, so `login.defs` never sets them here).
 
+use crate::libshadow::agetpass::Pass;
 use crate::libshadow::getdef::{getdef_bool, getdef_num};
 use crate::libshadow::stdio::out;
 use crate::libshadow::strtok::c_str;
@@ -33,20 +34,23 @@ fn lower(s: &[u8]) -> Vec<u8> {
     s.iter().map(|&c| unsafe { libc::tolower(i32::from(c)) } as u8).collect()
 }
 
-/// `password_check()`.
+/// `password_check()`. The lowered copies of the passwords are cleared when dropped,
+/// as C's `free(strzero(...))` does.
 fn password_check(old: &[u8], new: &[u8]) -> Option<&'static str> {
     if new == old {
         return Some("no change");
     }
-    let newmono = lower(new);
-    let oldmono = lower(old);
-    let mut wrapped = oldmono.clone();
-    wrapped.extend_from_slice(&oldmono);
-    if palindrome(&newmono) {
+    let newmono = Pass(lower(new));
+    let oldmono = Pass(lower(old));
+    let mut wrapped = Pass(Vec::with_capacity(oldmono.0.len() * 2));
+    wrapped.0.extend_from_slice(&oldmono.0);
+    wrapped.0.extend_from_slice(&oldmono.0);
+    let (newmono, oldmono, wrapped) = (&newmono.0, &oldmono.0, &wrapped.0);
+    if palindrome(newmono) {
         Some("a palindrome")
     } else if oldmono == newmono {
         Some("case changes only")
-    } else if similar(&oldmono, &newmono) {
+    } else if similar(oldmono, newmono) {
         Some("too similar")
     } else if newmono.is_empty() || wrapped.windows(newmono.len()).any(|w| w == newmono.as_slice()) {
         Some("rotated")
