@@ -1,6 +1,7 @@
 //! `lib/shadowio.c`: `/etc/shadow` through commonio.
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 
 use crate::glibc::{self, Spwd};
 use crate::libshadow::commonio::{CommonioDb, Entry};
@@ -38,7 +39,8 @@ impl Entry for Spwd {
 }
 
 thread_local! {
-    static SHADOW_DB: RefCell<CommonioDb<Spwd>> = RefCell::new(CommonioDb::new(SHADOW_FILE, 0o400));
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static SHADOW_DB: ManuallyDrop<RefCell<CommonioDb<Spwd>>> = ManuallyDrop::new(RefCell::new(CommonioDb::new(SHADOW_FILE, 0o400)));
 }
 
 /// Run `f` on the shadow database.

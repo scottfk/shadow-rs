@@ -1,6 +1,7 @@
 //! `lib/sgroupio.c`: `/etc/gshadow` through commonio.
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 
 use crate::glibc::{self, Sgrp};
 use crate::libshadow::commonio::{CommonioDb, Entry};
@@ -31,7 +32,8 @@ impl Entry for Sgrp {
 }
 
 thread_local! {
-    static GSHADOW_DB: RefCell<CommonioDb<Sgrp>> = RefCell::new(CommonioDb::new(SGROUP_FILE, 0o400));
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static GSHADOW_DB: ManuallyDrop<RefCell<CommonioDb<Sgrp>>> = ManuallyDrop::new(RefCell::new(CommonioDb::new(SGROUP_FILE, 0o400)));
 }
 
 /// Run `f` on the gshadow database.

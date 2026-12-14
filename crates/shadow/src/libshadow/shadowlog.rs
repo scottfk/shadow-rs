@@ -1,12 +1,14 @@
 //! `lib/shadowlog.c`, and the `eprintf()`/`fprinte()`/`SYSLOG()` macros.
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 
 use crate::libshadow::stdio;
 use crate::sys;
 
 thread_local! {
-    static PROGNAME: RefCell<String> = RefCell::new("libshadow".to_string());
+    // ManuallyDrop: no destructor for exit() to run, as for C's globals (see sys::exit).
+    static PROGNAME: ManuallyDrop<RefCell<String>> = ManuallyDrop::new(RefCell::new("libshadow".to_string()));
 }
 
 /// `log_set_progname()`.
