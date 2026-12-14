@@ -243,7 +243,7 @@ impl Case {
         self
     }
 
-    /// Compare password hashes as `$HASH`.
+    /// Compare password hashes without their salts (see [`HashCheck`]).
     pub fn mask_hashes(mut self) -> Case {
         self.mask_hashes = true;
         self
@@ -683,9 +683,9 @@ fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) {
 }
 
 /// The account files: a header per file (path, mode, owner, links) and its contents,
-/// a line at a time, escaped. With `mask`, password hashes (`$id$...`) are replaced
-/// by `$HASH`: a setuid run doesn't get the fixed entropy, so its salts differ.
-fn render_files(t: &Path, mask: bool) -> String {
+/// a line at a time, escaped. With `hashes`, password hashes are rendered by
+/// [`HashCheck`]: a setuid run doesn't get the fixed entropy, so its salts differ.
+fn render_files(t: &Path, hashes: Option<&HashCheck>) -> String {
     let list = read(t, "out/files");
     let mut out = String::new();
     for l in list.lines() {
@@ -696,8 +696,8 @@ fn render_files(t: &Path, mask: bool) -> String {
         if let Ok(b) = std::fs::read(t.join("out/dump").join(n)) {
             for line in b.split_inclusive(|&c| c == b'\n') {
                 let mut s = line.escape_ascii().to_string();
-                if mask {
-                    s = mask_hashes(&s);
+                if let Some(h) = hashes {
+                    s = h.render(&s);
                 }
                 out.push_str("   ");
                 out.push_str(&s);
@@ -708,24 +708,157 @@ fn render_files(t: &Path, mask: bool) -> String {
     out
 }
 
-/// `$1$`, `$2b$`, `$5$`, `$6$`, `$y$` hashes up to the next `:` as `$HASH`.
-pub fn mask_hashes(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(i) = rest.find('$') {
-        let tail = &rest[i..];
-        let is_hash = ["$1$", "$2b$", "$5$", "$6$", "$y$"].iter().any(|p| tail.starts_with(p));
-        if !is_hash {
-            out.push_str(&rest[..i + 1]);
-            rest = &rest[i + 1..];
-            continue;
+/// The fixtures' passwords (tests/fixtures/README).
+const FIXTURE_PASSWORDS: &[&str] = &["root-pw1", "alice-pw1", "bob-pw1", "dave-pw1"];
+
+/// How hashes compare when their salts can't (`Case::mask_hashes`): a hash that was
+/// in the case's input files stays as it is, so rewriting an entry shows; a new one
+/// is shown as its method and parameters with the salt and digest as their lengths
+/// (`$6$S16$D86`), and the password it's a hash of, found among the fixtures' and
+/// every line the case types (`?` for none).
+pub struct HashCheck {
+    known: std::collections::HashSet<String>,
+    passwords: Vec<Vec<u8>>,
+}
+
+impl HashCheck {
+    fn new(case: &Case, t: &Path) -> HashCheck {
+        let mut inputs: Vec<Vec<u8>> = case.files.iter().map(|(_, c)| c.clone()).collect();
+        if let Ok(d) = std::fs::read_dir(t.join("etc")) {
+            inputs.extend(d.flatten().filter_map(|e| std::fs::read(e.path()).ok()));
         }
-        out.push_str(&rest[..i]);
-        out.push_str("$HASH");
-        let end = tail.find(':').unwrap_or(tail.len());
-        rest = &tail[end..];
+        let known = inputs.iter().flat_map(|b| hashes_in(&String::from_utf8_lossy(b))).collect();
+        let mut passwords: Vec<Vec<u8>> = FIXTURE_PASSWORDS.iter().map(|p| p.as_bytes().to_vec()).collect();
+        let mut typed = case.stdin.clone();
+        for l in case.pty.iter().flatten() {
+            if let Some(t) = l.strip_prefix("send ") {
+                typed.extend(pty_unescape(t));
+                typed.push(b'\n');
+            }
+        }
+        for p in typed.split(|&c| c == b'\n' || c == b'\r') {
+            if !p.is_empty() && !passwords.iter().any(|q| q == p) {
+                passwords.push(p.to_vec());
+            }
+        }
+        HashCheck { known, passwords }
     }
-    out.push_str(rest);
+
+    /// `s` (a line, escaped) with its hashes rendered.
+    fn render(&self, s: &str) -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some((i, len)) = next_hash(rest) {
+            let h = &rest[i..i + len];
+            out.push_str(&rest[..i]);
+            if self.known.contains(h) {
+                out.push_str(h);
+            } else {
+                let pw = self.passwords.iter().find(|p| crypt_verifies(p, h));
+                let pw = pw.map_or("?".to_string(), |p| format!("{:?}", p.escape_ascii().to_string()));
+                out.push_str(&format!("[hash {} of {pw}]", hash_shape(h)));
+            }
+            rest = &rest[i + len..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// Where the next hash (`$1$`, `$2b$`, `$5$`, `$6$`, `$y$`, up to the first byte no
+/// hash has) is in `s`, and its length.
+fn next_hash(s: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(k) = s[from..].find('$') {
+        let i = from + k;
+        let tail = &s[i..];
+        if ["$1$", "$2b$", "$5$", "$6$", "$y$"].iter().any(|p| tail.starts_with(p)) {
+            let len = tail.find(|c: char| !(c.is_ascii_alphanumeric() || "./$=,".contains(c))).unwrap_or(tail.len());
+            return Some((i, len));
+        }
+        from = i + 1;
+    }
+    None
+}
+
+fn hashes_in(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some((i, len)) = next_hash(rest) {
+        out.push(rest[i..i + len].to_string());
+        rest = &rest[i + len..];
+    }
+    out
+}
+
+/// A hash's method and parameters, its salt and digest replaced by their lengths:
+/// `$6$rounds=9000$S16$D86`, `$2b$10$S22D31`.
+fn hash_shape(h: &str) -> String {
+    let parts: Vec<&str> = h.split('$').collect();
+    let n = parts.len();
+    if parts.get(1) == Some(&"2b") && n == 4 {
+        let sd = parts[3].len();
+        return format!("$2b${}$S{}D{}", parts[2], sd.min(22), sd.saturating_sub(22));
+    }
+    if n < 4 {
+        return format!("${}$D{}", parts.get(1).unwrap_or(&""), parts[n - 1].len());
+    }
+    let mut out = parts[..n - 2].join("$");
+    out.push_str(&format!("$S{}$D{}", parts[n - 2].len(), parts[n - 1].len()));
+    out
+}
+
+#[link(name = "crypt")]
+unsafe extern "C" {
+    fn crypt_ra(
+        phrase: *const c_char,
+        setting: *const c_char,
+        data: *mut *mut libc::c_void,
+        size: *mut c_int,
+    ) -> *mut c_char;
+}
+
+/// Whether `hash` is a hash of `password` (libxcrypt's `crypt_ra()`, which is safe
+/// to call from the test threads at once).
+fn crypt_verifies(password: &[u8], hash: &str) -> bool {
+    let (Ok(p), Ok(h)) = (CString::new(password), CString::new(hash)) else { return false };
+    let mut data = std::ptr::null_mut();
+    let mut size: c_int = 0;
+    // SAFETY: p and h are C strings; crypt_ra() allocates its work area into data
+    // (freed here, once) and returns a string in it, read before the free.
+    unsafe {
+        let r = crypt_ra(p.as_ptr(), h.as_ptr(), &mut data, &mut size);
+        let ok = !r.is_null() && std::ffi::CStr::from_ptr(r).to_bytes() == hash.as_bytes();
+        libc::free(data);
+        ok
+    }
+}
+
+/// ptyrun's `send` escapes: `\n`, `\r`, `\t`, `\xHH`, and `\` before anything else.
+fn pty_unescape(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 1;
+            match b[i] {
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                b't' => out.push(b'\t'),
+                b'x' => {
+                    let hex = s.get(i + 1..(i + 3).min(b.len())).unwrap_or("");
+                    out.push(u8::from_str_radix(hex, 16).unwrap_or(0));
+                    i += 2;
+                }
+                c => out.push(c),
+            }
+            i += 1;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
     out
 }
 
@@ -982,7 +1115,7 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
         stdout: normalize_suggestion(&fix(read(&t, "out/stdout"))),
         stderr: fix(read(&t, "out/stderr")),
         syslog: got.iter().map(|m| fix(render_syslog(m))).collect(),
-        files: normalize_tmp(&fix(render_files(&t, case.mask_hashes))),
+        files: normalize_tmp(&fix(render_files(&t, case.mask_hashes.then(|| HashCheck::new(case, &t)).as_ref()))),
         ops: render_ops(&read(&t, "out/strace"), &root_s),
         tty: normalize_suggestion(&fix(read(&t, "out/tty"))),
         maps: read(&t, "out/hold/maps"),
@@ -1118,5 +1251,43 @@ mod harness_tests {
         let got = strace_calls(whole);
         assert_eq!(got[..2], [want[3], want[4]]);
         assert_eq!(got[2..], want[..3]);
+    }
+}
+
+#[cfg(test)]
+mod hash_check_tests {
+    use super::*;
+
+    #[test]
+    fn hashes_render_by_shape_and_password() {
+        // A hash of dave-pw1 the fixtures don't have (another salt).
+        let crypt = |pw: &str, setting: &str| {
+            let (p, s) = (CString::new(pw).unwrap(), CString::new(setting).unwrap());
+            let (mut data, mut size) = (std::ptr::null_mut(), 0);
+            // SAFETY: as in crypt_verifies().
+            unsafe {
+                let r = crypt_ra(p.as_ptr(), s.as_ptr(), &mut data, &mut size);
+                let h = std::ffi::CStr::from_ptr(r).to_str().unwrap().to_string();
+                libc::free(data);
+                h
+            }
+        };
+        let new = crypt("dave-pw1", "$6$othersaltothersa");
+        let wrong = crypt("dave-pw2", "$6$othersaltothersa");
+        let fixture = hashes_in(&String::from_utf8(fixture("shadow")).unwrap());
+        let hc = HashCheck {
+            known: fixture.iter().cloned().collect(),
+            passwords: FIXTURE_PASSWORDS.iter().map(|p| p.as_bytes().to_vec()).collect(),
+        };
+        // Known: as it is.
+        let root = format!("root:{}:20000:0:99999:7:::\\n", fixture[0]);
+        assert_eq!(hc.render(&root), root);
+        // New: its shape and password, whatever the salt.
+        assert_eq!(hc.render(&format!("dave:{new}:1:::")), "dave:[hash $6$S16$D86 of \"dave-pw1\"]:1:::");
+        assert_eq!(hc.render(&format!("dave:!{wrong}:1:::")), "dave:![hash $6$S16$D86 of ?]:1:::");
+        assert_eq!(hash_shape("$5$rounds=9000$abcd$efgh"), "$5$rounds=9000$S4$D4");
+        assert_eq!(hash_shape("$y$j9T$saltsalt$digest"), "$y$j9T$S8$D6");
+        assert_eq!(hash_shape(&format!("$2b$10${}", "a".repeat(53))), "$2b$10$S22D31");
+        assert_eq!(pty_unescape(r"a\\b\x41\n"), b"a\\bA\n");
     }
 }
