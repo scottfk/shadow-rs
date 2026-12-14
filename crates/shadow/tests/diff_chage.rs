@@ -222,10 +222,11 @@ fn root_and_prefix() {
     check(image(Case::new("chage_prefix_twice", "chage", &["-P", "@T@/img", "-P", "@T@/img", "-l", "alice"])));
     check(image(Case::new("chage_prefix_missing_arg", "chage", &["-l", "alice", "-P"])));
     check(image(Case::new("chage_prefix_nofiles", "chage", &["-P", "@T@/nowhere", "-l", "alice"])));
-    check(image(
-        Case::new("chage_prefix_stale_lock", "chage", &["-P", "@T@/img", "-M", "1", "alice"])
+    // After image(): its setup makes @T@/img.
+    check(
+        image(Case::new("chage_prefix_stale_lock", "chage", &["-P", "@T@/img", "-M", "1", "alice"]))
             .setup("printf '99999\\0' >@T@/img/etc/passwd.lock"),
-    ));
+    );
     check(image(Case::new("chage_root_list", "chage", &["-R", "@T@/img", "-l", "alice"])));
     check(image(Case::new("chage_root_set", "chage", &["--root", "@T@/img", "-M", "9", "alice"])));
     check(image(Case::new("chage_root_eq", "chage", &["--root=@T@/img", "-l", "carol"])));

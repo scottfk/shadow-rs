@@ -153,10 +153,11 @@ fn prefix_and_root() {
     check(image(Case::new("passwd_prefix_noshadow", "passwd", &["-P", "@T@/img", "-l", "noshadow"])));
     check(image(Case::new("passwd_prefix_unknown", "passwd", &["-P", "@T@/img", "-S", "nosuchuser"])));
     check(image(Case::new("passwd_prefix_no_files", "passwd", &["-P", "@T@/none", "-S", "alice"])));
-    check(image(
-        Case::new("passwd_prefix_indented_last", "passwd", &["-P", "@T@/img", "-Sa"])
+    // After image(): its setup makes @T@/img.
+    check(
+        image(Case::new("passwd_prefix_indented_last", "passwd", &["-P", "@T@/img", "-Sa"]))
             .setup("printf '  last:x:9:9::/:/bin/sh' >>@T@/img/etc/passwd"),
-    ));
+    );
     // The memmove() quirk: the repeated tail "0:" supplies the maximum age.
     check(image(Case::new("passwd_prefix_indented_shadow", "passwd", &["-P", "@T@/img", "-S", "tail"])).setup(
         "echo 'tail:x:1004:100::/:/bin/sh' >>@T@/img/etc/passwd && printf '  tail:P:5:0:' >>@T@/img/etc/shadow",

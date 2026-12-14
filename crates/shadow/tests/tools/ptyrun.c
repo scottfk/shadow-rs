@@ -4,6 +4,8 @@
  *
  * 20261204 - Created by Claude (claude.ai, Anthropic) - scottfk
  * 20261204 - Kill the program 10 s after the script ends - Claude - scottfk
+ * 20261214 - Exit 125 on an unknown script command or signal name, not ignore or
+ *            send SIGTSTP - Claude - scottfk
  *
  * Usage: ptyrun SCRIPT TRANSCRIPT PROGRAM [ARG...]
  *
@@ -20,7 +22,7 @@
  * misc_conv() flush typed-ahead input when they turn echo off. After the script, the
  * output is copied until the program exits; ptyrun exits with its status (128 +
  * signal for a signal, 124 if an expect timed out or the program was still running
- * 10 s after the script; it's killed then).
+ * 10 s after the script; it's killed then; 125 for a script line it doesn't know).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -122,7 +124,7 @@ int main(int argc, char **argv)
 {
 	FILE *script;
 	char line[8192], data[8192];
-	int st, timed_out = 0;
+	int st, timed_out = 0, bad_script = 0;
 	struct termios tio;
 
 	if (argc < 4) {
@@ -178,9 +180,22 @@ int main(int argc, char **argv)
 				break;
 		} else if (strncmp(line, "signal ", 7) == 0) {
 			int s = strcmp(line + 7, "INT") == 0 ? SIGINT : strcmp(line + 7, "TERM") == 0 ? SIGTERM
-			      : strcmp(line + 7, "HUP") == 0 ? SIGHUP : strcmp(line + 7, "QUIT") == 0 ? SIGQUIT : SIGTSTP;
+			      : strcmp(line + 7, "HUP") == 0 ? SIGHUP : strcmp(line + 7, "QUIT") == 0 ? SIGQUIT
+			      : strcmp(line + 7, "TSTP") == 0 ? SIGTSTP : 0;
+			if (s == 0) {
+				bad_script = 1;
+				break;
+			}
 			kill(-child, s);
+		} else if (line[0] != '\0') {
+			bad_script = 1;
+			break;
 		}
+	}
+	if (bad_script) {
+		kill(-child, SIGKILL);
+		waitpid(child, &st, 0);
+		return 125;
 	}
 	if (timed_out) {
 		kill(-child, SIGKILL);
