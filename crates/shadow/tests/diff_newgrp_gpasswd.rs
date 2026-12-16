@@ -169,7 +169,16 @@ fn gpasswd_root() {
         ("two_groups", &["-r", "proj", "staff"]),
         ("missing_group", &["-r", "nosuchgroup"]),
         ("help", &["-h"]),
+        // -g was a no-op until 4.20.5, which dropped it.
         ("g_noop", &["-g", "-r", "proj"]),
+        // --root (-Q) found by a getopt_long() pass from 4.20.5 (see diff_chage.rs).
+        ("chroot_missing", &["-Q", "@T@/nowhere", "-r", "proj"]),
+        ("chroot_attached", &["-Q@T@/nowhere", "-r", "proj"]),
+        ("chroot_abbrev", &["--ro=@T@/nowhere", "-r", "proj"]),
+        ("chroot_bundled", &["-rQ", "@T@/nowhere", "proj"]),
+        ("chroot_as_member", &["-a", "-Q", "proj"]),
+        ("chroot_missing_arg", &["-r", "proj", "-Q"]),
+        ("chroot_twice", &["-Q", "@T@/a", "--root=@T@/b", "proj"]),
         ("bad_option", &["-z", "proj"]),
         ("no_gshadow_entry", &["-a", "dave", "nogroup"]),
         ("password_no_tty", &["proj"]),

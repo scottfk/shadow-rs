@@ -8,6 +8,7 @@ use crate::glibc::{self, Passwd, Spwd};
 use crate::libshadow::defines::{
     E_BAD_ARG, GROUP_FILE, PASSWD_FILE, SGROUP_FILE, SHADOW_FILE, SUBGID_FILE, SUBUID_FILE,
 };
+use crate::libshadow::getopt::shortopt;
 use crate::libshadow::shadowlog::{fprinte, log, log_get_progname};
 use crate::libshadow::{getdef, groupio, pwio, sgroupio, shadowio, subordinateio};
 use crate::msg;
@@ -32,30 +33,26 @@ fn join(prefix: &[u8], file: &[u8]) -> Vec<u8> {
     msg!(prefix, "/", file)
 }
 
-/// `process_prefix_flag()`: the prefix, or "" when there is none (or it's `/`).
-pub fn process_prefix_flag(short_opt: &str, argv: &[Vec<u8>]) -> Vec<u8> {
+/// `process_prefix_flag()`: the prefix, or "" when there is none (or it's `/`). Found
+/// as `process_root_flag()` finds `--root`: a `getopt_long()` pass over `g`.
+pub fn process_prefix_flag(g: &mut sys::Getopt, lopts: &[sys::LongOpt]) -> Vec<u8> {
+    let sopt = shortopt(lopts, "prefix");
+    if sopt == -1 {
+        fprinte(&msg!(log_get_progname(), ": shortopt"));
+        sys::exit(libc::EXIT_FAILURE);
+    }
     let mut prefix: Option<Vec<u8>> = None;
-    let mut i = 0;
-    while i < argv.len() {
-        let a = &argv[i];
-        let val = a.strip_prefix(b"--prefix=");
-        if a == b"--prefix" || val.is_some() || a == short_opt.as_bytes() {
+    g.reset();
+    while let Some((c, optarg)) = g.next() {
+        if c == sopt {
             if prefix.is_some() {
                 log(&msg!(log_get_progname(), ": multiple --prefix options\n"));
                 sys::exit(E_BAD_ARG);
             }
-            if let Some(v) = val {
-                prefix = Some(v.to_vec());
-            } else if i + 1 == argv.len() {
-                log(&msg!(log_get_progname(), ": option '", a, "' requires an argument\n"));
-                sys::exit(E_BAD_ARG);
-            } else {
-                i += 1;
-                prefix = Some(argv[i].clone());
-            }
+            prefix = Some(optarg.unwrap_or_default());
         }
-        i += 1;
     }
+    g.reset();
     let Some(prefix) = prefix else { return Vec::new() };
     if sys::setregid(sys::getgid(), sys::getgid()).is_err() || sys::setreuid(sys::getuid(), sys::getuid()).is_err() {
         fprinte(&msg!(log_get_progname(), ": failed to drop privileges"));

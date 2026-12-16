@@ -44,7 +44,8 @@ fix is what shadow-rs will follow.
 
 ## Fixed in the port
 
-Memory-safety bugs in C shadow 4.20.4 that the port doesn't reproduce. Each is checked
+Memory-safety bugs in C shadow 4.20.5 (found in 4.20.4, still there) that the port
+doesn't reproduce. Each is checked
 by a test that runs both: it fails if C stops showing the bug (so the note can go) or if
 the port does anything but what C meant to do.
 

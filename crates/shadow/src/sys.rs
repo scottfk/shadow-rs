@@ -476,6 +476,15 @@ impl Getopt {
         }
     }
 
+    /// `optind = 1`: the next call scans the (already permuted) array again, as
+    /// `process_root_flag()` and `process_prefix_flag()` do before and after their pass.
+    /// glibc doesn't initialize again (that takes `optind = 0`), but repairs its own
+    /// state when `optind` moved back.
+    pub fn reset(&mut self) {
+        // SAFETY: writing glibc's global; single-threaded.
+        unsafe { optind = 1 }
+    }
+
     /// `optind`.
     pub fn optind(&self) -> usize {
         // SAFETY: reading glibc's global; single-threaded.
