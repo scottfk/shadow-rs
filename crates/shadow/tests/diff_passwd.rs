@@ -153,6 +153,22 @@ fn prefix_and_root() {
     check(image(Case::new("passwd_prefix_noshadow", "passwd", &["-P", "@T@/img", "-l", "noshadow"])));
     check(image(Case::new("passwd_prefix_unknown", "passwd", &["-P", "@T@/img", "-S", "nosuchuser"])));
     check(image(Case::new("passwd_prefix_no_files", "passwd", &["-P", "@T@/none", "-S", "alice"])));
+    // 4.20.5's getopt_long() passes for --root and --prefix (see diff_chage.rs).
+    let opts: &[(&str, &[&str])] = &[
+        ("prefix_attached", &["-P@T@/img", "-S", "alice"]),
+        ("prefix_abbrev", &["--pref=@T@/img", "-l", "alice"]),
+        ("prefix_bundled", &["-SP", "@T@/img", "alice"]),
+        ("prefix_as_inactive", &["-i", "-P", "@T@/img", "alice"]),
+        ("prefix_missing_arg", &["-S", "alice", "-P"]),
+        ("root_attached", &["-R@T@/none", "-S", "alice"]),
+        ("root_abbrev", &["--roo=@T@/none", "-S", "alice"]),
+        ("root_as_repository", &["-r", "-R", "-S", "alice"]),
+        ("root_missing_arg", &["-S", "alice", "-R"]),
+        ("lower_n_twice", &["-n", "5", "-n", "6", "alice"]),
+    ];
+    for (n, args) in opts {
+        check(image(Case::new(&format!("passwd_{n}"), "passwd", args)));
+    }
     // After image(): its setup makes @T@/img.
     check(
         image(Case::new("passwd_prefix_indented_last", "passwd", &["-P", "@T@/img", "-Sa"]))

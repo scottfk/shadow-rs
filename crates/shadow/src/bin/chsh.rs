@@ -25,6 +25,13 @@ use shadow::sys::{self, LongOpt};
 
 const PROG: &str = "chsh";
 
+const SHORT_OPTS: &str = "hR:s:";
+const LONG_OPTIONS: [LongOpt; 3] = [
+    LongOpt { name: "help", has_arg: false, val: b'h' },
+    LongOpt { name: "root", has_arg: true, val: b'R' },
+    LongOpt { name: "shell", has_arg: true, val: b's' },
+];
+
 #[derive(Debug, Default)]
 struct St {
     amroot: bool,
@@ -132,17 +139,13 @@ fn main() {
         use std::os::unix::ffi::OsStringExt;
         std::env::args_os().map(|a| a.into_vec()).collect()
     };
-    process_root_flag("-R", &argv);
+    // One array for the getopt_long() passes, which permute it, as C's argv.
+    let mut g = sys::Getopt::new(&argv, SHORT_OPTS, &LONG_OPTIONS);
+    process_root_flag(&mut g, &LONG_OPTIONS);
     let mut st = St { amroot: sys::getuid() == 0, ..Default::default() };
     sys::openlog(PROG);
 
     // process_flags()
-    let long = [
-        LongOpt { name: "help", has_arg: false, val: b'h' },
-        LongOpt { name: "root", has_arg: true, val: b'R' },
-        LongOpt { name: "shell", has_arg: true, val: b's' },
-    ];
-    let mut g = sys::Getopt::new(&argv, "hR:s:", &long);
     while let Some((c, optarg)) = g.next() {
         match u8::try_from(c).unwrap_or(0) {
             b'h' => usage(E_SUCCESS),

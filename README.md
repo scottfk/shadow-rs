@@ -13,7 +13,7 @@ the part of shadow where memory safety matters most.
 
 ## Goals
 
-- **Drop-in compatible with shadow 4.20.4** (Gentoo's `sys-apps/shadow`), as built for
+- **Drop-in compatible with shadow 4.20.5** (Gentoo's `sys-apps/shadow`), as built for
   hydra: the same options; the same handling of `/etc/login.defs`, `/etc/shells`, PAM
   and the account files; the same changes to those files, made under the same locks, in
   the same way (backups, modes and owners, the `nscd` and `sssd` cache flushes); the same
@@ -36,7 +36,7 @@ the part of shadow where memory safety matters most.
 All six phases are done (PRs #2 to #8): the account files, `login.defs`, `--root` and
 `--prefix`, all eight programs (`chage`, `passwd`, `chsh`, `chfn`, `newgrp`/`sg`,
 `gpasswd`, `newuidmap` and `newgidmap`), a hostile-input pass over them, and a Gentoo
-ebuild (`contrib/gentoo`, `sys-apps/shadow-4.20.4_p9999`) that installs them over C's,
+ebuild (`contrib/gentoo`, now `sys-apps/shadow-4.20.5_p9999`) that installs them over C's,
 rehearsed on the test VM. `passwd` changes passwords
 through PAM (on a terminal through libpam_misc's conversation, or `--stdin`) or, with
 `--prefix`, directly with libcrypt and every `ENCRYPT_METHOD`. Since 2026-12-04 hydra
@@ -47,6 +47,12 @@ SIGPIPE before `main`, so the shell `newgrp` and `sg` start ran with SIGPIPE ign
 (`yes | head -1` then printed "Broken pipe"). They now start as C does (`c_main!`), and
 the test sandbox no longer passes on the test runner's ignored SIGPIPE, which had hidden
 it.
+
+Gentoo updates: the reference follows the `sys-apps/shadow` ebuild in Gentoo's tree
+(recorded in `tools/GENTOO_EBUILD`), and each new one is ported on its own branch (see
+the [roadmap](#roadmap)). It is now `sys-apps/shadow-4.20.5` (#23): upstream's 4.20.5
+finds `--root` and `--prefix` with `getopt_long()` instead of looking for the exact
+words, and drops `chage -m`, `passwd -n` and `gpasswd -g`; the port follows.
 
 Everything matches C in about 900 differential cases: the same output, exit status,
 syslog lines and account files (password hashes included: the tests fix the entropy
@@ -59,8 +65,8 @@ hydra's own PAM stack and others. Porting turned up two memory-safety bugs in C 
 The plan and its status live in the [roadmap](#roadmap) below, which is updated as each
 step lands.
 
-The reference is the `shadow-4.20.4` release tarball (Gentoo applies no source patches
-to it), built as `sys-apps/shadow-4.20.4` builds it
+The reference is the `shadow-4.20.5` release tarball (Gentoo applies no source patches
+to it), built as `sys-apps/shadow-4.20.5` builds it
 ([tools/build-reference.sh](tools/build-reference.sh)):
 
 - USE="acl pam -audit -nls -selinux -skey -split-usr -su -systemd": PAM on, ACLs kept on
@@ -77,13 +83,14 @@ libcrypt, libpam and libpam_misc as the installed ones.
 
 ### How hydra uses it
 
-Since 2026-12-04, hydra runs `sys-apps/shadow-4.20.4_p9999` from localrepo (USE="acl
-pam"): the eight programs are shadow-rs's, alongside hydra's other ports, with C's
-`useradd` and friends next to them. They're used every day: `passwd`, `chsh`, `chfn`
-and `chage` through hydra's PAM stack (system-auth with pam_passwdqc and pam_unix),
-and `newuidmap`/`newgidmap` by every user namespace that maps subordinate ids,
-including this project's own test sandboxes. The C build is kept as a binary package
-for going back.
+Since 2026-12-04, hydra runs shadow-rs's ebuild from localrepo (USE="acl pam";
+`sys-apps/shadow-4.20.4_p9999`, then `4.20.5_p9999` from the 4.20.5 update): the eight
+programs are shadow-rs's, alongside hydra's other ports, with C's `useradd` and friends
+next to them. They're used every day: `passwd`, `chsh`, `chfn` and `chage` through
+hydra's PAM stack (system-auth with pam_passwdqc and pam_unix), and
+`newuidmap`/`newgidmap` by every user namespace that maps subordinate ids, including
+this project's own test sandboxes. The C build is kept as a binary package for going
+back.
 
 ## Layout
 
@@ -199,6 +206,16 @@ Two tiers, as in the earlier ports:
    `chage`, `chsh`, `chfn`, `gpasswd`, `sg`/`newgrp`, and `newuidmap`/`newgidmap`
    through `unshare --map-auto`) and dumps the account files: C 4.20.4, then
    shadow-rs, then C again from a binary package, all three identical.
+7. **Gentoo updates (ongoing):** each new `sys-apps/shadow` ebuild in Gentoo's tree is
+   ported on a `gentoo-<version>` branch, with the reference, `tools/GENTOO_EBUILD` and
+   the ebuild in `contrib/gentoo` moved to it.
+   - **4.20.5 (done, #23):** Gentoo's ebuild changed only its version. Upstream's
+     `process_root_flag()` and `process_prefix_flag()` now find `--root` and `--prefix`
+     with passes of `getopt_long()` over the program's own options (so attached,
+     abbreviated and bundled forms count, and another option's argument doesn't),
+     which also print getopt's complaints once a pass (QUIRKS.md); `chage -m`,
+     `passwd -n` and `gpasswd -g` are gone. The port makes the same `getopt_long()`
+     calls on one shared array, as C does on `argv`.
 
 Open questions, to settle in the phase where they come up:
 
