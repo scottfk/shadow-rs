@@ -1,34 +1,35 @@
 //! `lib/root_flag.c`: `--root`/`-R`, handled before the other options.
 
 use crate::libshadow::defines::E_BAD_ARG;
+use crate::libshadow::getopt::shortopt;
 use crate::libshadow::shadowlog::{fprinte, log, log_get_progname};
 use crate::msg;
 use crate::sys;
 
-/// `process_root_flag()`.
-pub fn process_root_flag(short_opt: &str, argv: &[Vec<u8>]) {
+/// `process_root_flag()`: a pass of glibc's `getopt_long()` over the program's own
+/// options, before they're parsed for real, looking for the one `--root` stands for.
+/// Other options are left to the real pass. QUIRK: getopt's complaints about them (an
+/// unknown option, a missing argument) are printed by this pass too, and again by
+/// `process_prefix_flag()`'s. `g` is the program's own array, which this pass permutes
+/// as in C.
+pub fn process_root_flag(g: &mut sys::Getopt, lopts: &[sys::LongOpt]) {
+    let sopt = shortopt(lopts, "root");
+    if sopt == -1 {
+        fprinte(&msg!(log_get_progname(), ": shortopt"));
+        sys::exit(libc::EXIT_FAILURE);
+    }
     let mut newroot: Option<Vec<u8>> = None;
-    let mut i = 0;
-    while i < argv.len() {
-        let a = &argv[i];
-        let val = a.strip_prefix(b"--root=");
-        if a == b"--root" || val.is_some() || a == short_opt.as_bytes() {
+    g.reset();
+    while let Some((c, optarg)) = g.next() {
+        if c == sopt {
             if newroot.is_some() {
                 log(&msg!(log_get_progname(), ": multiple --root options\n"));
                 sys::exit(E_BAD_ARG);
             }
-            if let Some(v) = val {
-                newroot = Some(v.to_vec());
-            } else if i + 1 == argv.len() {
-                log(&msg!(log_get_progname(), ": option '", a, "' requires an argument\n"));
-                sys::exit(E_BAD_ARG);
-            } else {
-                i += 1;
-                newroot = Some(argv[i].clone());
-            }
+            newroot = Some(optarg.unwrap_or_default());
         }
-        i += 1;
     }
+    g.reset();
     if let Some(r) = newroot {
         change_root(&r);
     }

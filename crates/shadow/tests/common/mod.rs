@@ -1076,7 +1076,13 @@ pub fn run(case: &Case, label: &str, bin: &Path) -> Outcome {
     let root = fixed_root();
 
     let devlog = t.join("devlog");
-    let log = UnixDatagram::bind(&devlog).unwrap();
+    // Bound through the directory's descriptor: a socket path has to fit in sun_path
+    // (108 bytes), which a deep checkout and a long case name can outgrow.
+    let log = {
+        use std::os::fd::AsRawFd;
+        let dir = std::fs::File::open(&t).unwrap();
+        UnixDatagram::bind(format!("/proc/self/fd/{}/devlog", dir.as_raw_fd())).unwrap()
+    };
     log.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader = {

@@ -124,6 +124,16 @@ fn chsh_root_dir() {
     };
     check(image(Case::new("chsh_chroot", "chsh", &["-R", "@T@/img", "-s", "/bin/sh", "alice"])));
     check(image(Case::new("chsh_chroot_missing", "chsh", &["--root", "@T@/img", "-s", "/bin/bash", "alice"])));
+    // 4.20.5's getopt_long() pass for --root (see diff_chage.rs).
+    check(image(Case::new("chsh_chroot_attached", "chsh", &["-R@T@/img", "-s", "/bin/sh", "alice"])));
+    check(image(Case::new("chsh_chroot_abbrev", "chsh", &["--ro=@T@/img", "-s", "/bin/sh", "alice"])));
+    check(image(Case::new("chsh_chroot_as_shell", "chsh", &["-s", "-R", "alice"])));
+    check(image(Case::new("chsh_chroot_missing_arg", "chsh", &["-s", "/bin/sh", "alice", "-R"])));
+    check(image(Case::new("chsh_chroot_bad_option", "chsh", &["-z", "alice"])));
+    check(image(Case::new("chfn_chroot_attached", "chfn", &["-R@T@/img", "-f", "A", "alice"])));
+    check(image(Case::new("chfn_chroot_as_full_name", "chfn", &["-f", "-R", "alice"])));
+    check(image(Case::new("chfn_chroot_bundled_arg", "chfn", &["-fR", "alice"])));
+    check(image(Case::new("chfn_chroot_missing_arg", "chfn", &["alice", "-R"])));
 }
 
 #[test]

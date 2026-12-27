@@ -28,6 +28,17 @@ use shadow::sys::{self, LongOpt};
 
 const PROG: &str = "chfn";
 
+const SHORT_OPTS: &str = "f:h:o:r:R:uw:";
+const LONG_OPTIONS: [LongOpt; 7] = [
+    LongOpt { name: "full-name", has_arg: true, val: b'f' },
+    LongOpt { name: "home-phone", has_arg: true, val: b'h' },
+    LongOpt { name: "other", has_arg: true, val: b'o' },
+    LongOpt { name: "room", has_arg: true, val: b'r' },
+    LongOpt { name: "root", has_arg: true, val: b'R' },
+    LongOpt { name: "help", has_arg: false, val: b'u' },
+    LongOpt { name: "work-phone", has_arg: true, val: b'w' },
+];
+
 #[derive(Debug, Default)]
 struct St {
     amroot: bool,
@@ -247,21 +258,13 @@ fn main() {
         use std::os::unix::ffi::OsStringExt;
         std::env::args_os().map(|a| a.into_vec()).collect()
     };
-    process_root_flag("-R", &argv);
+    // One array for the getopt_long() passes, which permute it, as C's argv.
+    let mut g = sys::Getopt::new(&argv, SHORT_OPTS, &LONG_OPTIONS);
+    process_root_flag(&mut g, &LONG_OPTIONS);
     let mut st = St { amroot: sys::getuid() == 0, ..Default::default() };
     sys::openlog(PROG);
 
     // process_flags()
-    let long = [
-        LongOpt { name: "full-name", has_arg: true, val: b'f' },
-        LongOpt { name: "home-phone", has_arg: true, val: b'h' },
-        LongOpt { name: "other", has_arg: true, val: b'o' },
-        LongOpt { name: "room", has_arg: true, val: b'r' },
-        LongOpt { name: "root", has_arg: true, val: b'R' },
-        LongOpt { name: "help", has_arg: false, val: b'u' },
-        LongOpt { name: "work-phone", has_arg: true, val: b'w' },
-    ];
-    let mut g = sys::Getopt::new(&argv, "f:h:o:r:R:uw:", &long);
     let denied = || -> ! {
         err(&msg!(PROG, ": Permission denied.\n"));
         sys::exit(E_NOPERM);

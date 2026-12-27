@@ -1,4 +1,4 @@
-//! shadow-rs: the setuid and setgid tools of shadow 4.20.4, ported to Rust.
+//! shadow-rs: the setuid and setgid tools of shadow 4.20.5, ported to Rust.
 //!
 //! [`libshadow`] follows upstream's `lib/`, [`glibc`] holds the parts of glibc 2.44
 //! that read and write the account files (C shadow calls them through `FILE`

@@ -233,6 +233,33 @@ fn root_and_prefix() {
     check(image(Case::new("chage_root_relative", "chage", &["-R", "img", "-l", "alice"])));
     check(image(Case::new("chage_root_missing", "chage", &["-R", "@T@/nowhere", "-l", "alice"])));
     check(image(Case::new("chage_root_twice", "chage", &["-R", "@T@/img", "--root", "@T@/img", "-l", "alice"])));
+    // 4.20.5 finds --root and --prefix with getopt_long() passes over the options (it
+    // used to look for the exact words): attached, abbreviated and bundled forms count,
+    // the argument of another option doesn't, and getopt's complaints come once a pass.
+    let opts: &[(&str, &[&str])] = &[
+        ("root_attached", &["-R@T@/img", "-l", "alice"]),
+        ("root_abbrev", &["--ro=@T@/img", "-l", "alice"]),
+        ("root_abbrev_split", &["--roo", "@T@/img", "-M", "9", "alice"]),
+        ("root_bundled", &["-lR", "@T@/img", "alice"]),
+        ("root_after_login", &["-l", "alice", "-R", "@T@/img"]),
+        ("root_after_dashdash", &["-l", "--", "-R", "@T@/img"]),
+        ("root_as_date", &["-d", "-R", "@T@/img", "alice"]),
+        ("root_missing_arg", &["-l", "alice", "-R"]),
+        ("root_twice_mixed", &["-R@T@/img", "--ro", "@T@/img", "-l", "alice"]),
+        ("prefix_attached", &["-P@T@/img", "-l", "alice"]),
+        ("prefix_abbrev", &["--pre=@T@/img", "-W", "1", "alice"]),
+        ("prefix_bundled", &["-lP@T@/img", "alice"]),
+        ("prefix_as_maxdays", &["-M", "-P", "alice"]),
+        ("prefix_and_root", &["-P", "@T@/img", "-R", "@T@/img", "-l", "alice"]),
+        ("prefix_missing_arg_bad_option", &["-z", "-l", "alice", "-P"]),
+    ];
+    for (n, args) in opts {
+        check(image(Case::new(&format!("chage_{n}"), "chage", args)));
+    }
+    check(
+        image(Case::new("chage_root_posixly_correct", "chage", &["-l", "alice", "-R", "@T@/img"]))
+            .env("POSIXLY_CORRECT=1"),
+    );
     check(image(
         Case::new("chage_root_as_user", "chage", &["-R", "@T@/img", "-l", "alice"]).installed("0:42", "2755").user(
             1000,

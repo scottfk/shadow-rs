@@ -25,6 +25,20 @@ use shadow::sys::{self, LongOpt};
 
 const PROG: &str = "chage";
 
+const SHORT_OPTS: &str = "d:E:hiI:lM:R:P:W:";
+const LONG_OPTIONS: [LongOpt; 10] = [
+    LongOpt { name: "lastday", has_arg: true, val: b'd' },
+    LongOpt { name: "expiredate", has_arg: true, val: b'E' },
+    LongOpt { name: "help", has_arg: false, val: b'h' },
+    LongOpt { name: "iso8601", has_arg: false, val: b'i' },
+    LongOpt { name: "inactive", has_arg: true, val: b'I' },
+    LongOpt { name: "list", has_arg: false, val: b'l' },
+    LongOpt { name: "maxdays", has_arg: true, val: b'M' },
+    LongOpt { name: "root", has_arg: true, val: b'R' },
+    LongOpt { name: "prefix", has_arg: true, val: b'P' },
+    LongOpt { name: "warndays", has_arg: true, val: b'W' },
+];
+
 #[derive(Debug, Default)]
 struct Flags {
     chroot: bool,
@@ -211,20 +225,7 @@ fn list_fields(st: &State) {
 
 /// `process_flags()` and `check_flags()`: the index of the login name in the permuted
 /// arguments.
-fn process_flags(st: &mut State, argv: &[Vec<u8>], flags: &mut Flags) -> (sys::Getopt, usize) {
-    let long = [
-        LongOpt { name: "lastday", has_arg: true, val: b'd' },
-        LongOpt { name: "expiredate", has_arg: true, val: b'E' },
-        LongOpt { name: "help", has_arg: false, val: b'h' },
-        LongOpt { name: "inactive", has_arg: true, val: b'I' },
-        LongOpt { name: "list", has_arg: false, val: b'l' },
-        LongOpt { name: "maxdays", has_arg: true, val: b'M' },
-        LongOpt { name: "root", has_arg: true, val: b'R' },
-        LongOpt { name: "prefix", has_arg: true, val: b'P' },
-        LongOpt { name: "warndays", has_arg: true, val: b'W' },
-        LongOpt { name: "iso8601", has_arg: false, val: b'i' },
-    ];
-    let mut g = sys::Getopt::new(argv, "d:E:hiI:lm:M:R:P:W:", &long);
+fn process_flags(st: &mut State, mut g: sys::Getopt, flags: &mut Flags) -> (sys::Getopt, usize) {
     let num = |a: &[u8]| -> i64 {
         match a2sl(a, 0, -1, i64::MAX) {
             Ok(v) => v,
@@ -409,8 +410,10 @@ fn main() {
         use std::os::unix::ffi::OsStringExt;
         std::env::args_os().map(|a| a.into_vec()).collect()
     };
-    process_root_flag("-R", &argv);
-    let _prefix = process_prefix_flag("-P", &argv);
+    // One array for the three getopt_long() passes, which permute it, as C's argv.
+    let mut g = sys::Getopt::new(&argv, SHORT_OPTS, &LONG_OPTIONS);
+    process_root_flag(&mut g, &LONG_OPTIONS);
+    let _prefix = process_prefix_flag(&mut g, &LONG_OPTIONS);
     sys::openlog(PROG);
 
     let ruid = sys::getuid();
@@ -434,7 +437,7 @@ fn main() {
         expdate: 0,
     };
     let mut flags = Flags::default();
-    let (g, optind) = process_flags(&mut st, &argv, &mut flags);
+    let (g, optind) = process_flags(&mut st, g, &mut flags);
 
     // check_perms()
     if !st.amroot && !st.lflg {

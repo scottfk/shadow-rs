@@ -34,6 +34,18 @@ use shadow::msg;
 use shadow::sys::{self, LongOpt};
 
 const PROG: &str = "gpasswd";
+
+const SHORT_OPTS: &str = "a:A:d:hM:Q:rR";
+const LONG_OPTIONS: [LongOpt; 8] = [
+    LongOpt { name: "add", has_arg: true, val: b'a' },
+    LongOpt { name: "administrators", has_arg: true, val: b'A' },
+    LongOpt { name: "delete", has_arg: true, val: b'd' },
+    LongOpt { name: "help", has_arg: false, val: b'h' },
+    LongOpt { name: "members", has_arg: true, val: b'M' },
+    LongOpt { name: "root", has_arg: true, val: b'Q' },
+    LongOpt { name: "remove-password", has_arg: false, val: b'r' },
+    LongOpt { name: "restrict", has_arg: false, val: b'R' },
+];
 const E_GSHADOW_NOTFOUND: i32 = 17;
 /// `RETRIES`.
 const RETRIES: u32 = 3;
@@ -217,18 +229,7 @@ fn cleanup_unlock_gshadow() {
 }
 
 /// `process_flags()` and `check_flags()`.
-fn process_flags(argv: &[Vec<u8>]) {
-    let long = [
-        LongOpt { name: "add", has_arg: true, val: b'a' },
-        LongOpt { name: "administrators", has_arg: true, val: b'A' },
-        LongOpt { name: "delete", has_arg: true, val: b'd' },
-        LongOpt { name: "help", has_arg: false, val: b'h' },
-        LongOpt { name: "members", has_arg: true, val: b'M' },
-        LongOpt { name: "root", has_arg: true, val: b'Q' },
-        LongOpt { name: "remove-password", has_arg: false, val: b'r' },
-        LongOpt { name: "restrict", has_arg: false, val: b'R' },
-    ];
-    let mut go = sys::Getopt::new(argv, "a:A:d:ghM:Q:rR", &long);
+fn process_flags(mut go: sys::Getopt) {
     while let Some((c, optarg)) = go.next() {
         let a = optarg.unwrap_or_default();
         match u8::try_from(c).unwrap_or(0) {
@@ -257,7 +258,6 @@ fn process_flags(argv: &[Vec<u8>]) {
                 g.dflg = true;
                 g.user = a.clone();
             }),
-            b'g' => {}
             b'h' => usage(E_SUCCESS),
             b'M' => {
                 g(|g| g.members = a.clone());
@@ -464,7 +464,9 @@ fn main() {
         use std::os::unix::ffi::OsStringExt;
         std::env::args_os().map(|a| a.into_vec()).collect()
     };
-    process_root_flag("-Q", &argv);
+    // One array for the getopt_long() passes, which permute it, as C's argv.
+    let mut go = sys::Getopt::new(&argv, SHORT_OPTS, &LONG_OPTIONS);
+    process_root_flag(&mut go, &LONG_OPTIONS);
     let shadowgrp = sgr_file_present();
     g(|g| g.is_shadowgrp = shadowgrp);
 
@@ -476,7 +478,7 @@ fn main() {
     g(|g| g.myname = pw.name.clone());
     sys::atexit(do_cleanups);
 
-    process_flags(&argv);
+    process_flags(go);
     let (mut grent, mut sgent) = get_group();
     check_perms(&sgent);
 

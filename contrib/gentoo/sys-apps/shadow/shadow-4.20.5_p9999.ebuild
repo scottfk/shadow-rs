@@ -3,24 +3,25 @@
 # 20261204 - Created by Claude (claude.ai, Anthropic) - scottfk
 # 20261208 - Pin by masking sys-apps/shadow::gentoo instead of a version - Claude - scottfk
 # 20261211 - Reflow a comment line over 120 chars (pkgcheck) - Claude - scottfk
+# 20261216 - Update to sys-apps/shadow-4.20.5 (Gentoo changed only the version) - Claude - scottfk
 
-# sys-apps/shadow 4.20.4 with its setuid and setgid programs replaced by
+# sys-apps/shadow 4.20.5 with its setuid and setgid programs replaced by
 # shadow-rs's (a strict-compatibility Rust port, built live from git): passwd,
 # chsh, chfn, newgrp (and sg, its link), gpasswd, newuidmap, newgidmap and
-# chage.  Everything else is sys-apps/shadow-4.20.4, built and installed as
+# chage.  Everything else is sys-apps/shadow-4.20.5, built and installed as
 # that ebuild does it: useradd and friends, login, vipw, libsubid, the man
 # pages, login.defs and the PAM files.  The known differences from C are in
-# /usr/share/doc/${PF}/shadow-rs/{QUIRKS,SECURITY}.md.  shadow-rs ports 4.20.4
+# /usr/share/doc/${PF}/shadow-rs/{QUIRKS,SECURITY}.md.  shadow-rs ports 4.20.5
 # only; keep Gentoo's builds out with a package.mask of
 # sys-apps/shadow::gentoo.  To go back to C, remove that mask, then
-# emerge -1 =sys-apps/shadow-4.20.4, or from a binary package made with
-# quickpkg: emerge -1K --getbinpkg=n =sys-apps/shadow-4.20.4 (a quickpkg is
+# emerge -1 =sys-apps/shadow-4.20.5, or from a binary package made with
+# quickpkg: emerge -1K --getbinpkg=n =sys-apps/shadow-4.20.5 (a quickpkg is
 # unsigned: with FEATURES=binpkg-request-signature, add
 # FEATURES=-binpkg-request-signature for this emerge).
 
 EAPI=8
 
-MY_P="shadow-4.20.4"
+MY_P="shadow-4.20.5"
 # shadow-rs's Cargo.lock: update together.
 CRATES="libc@0.2.191"
 RUST_MIN_VER="1.88.0"
@@ -32,7 +33,7 @@ HOMEPAGE="https://github.com/scottfk/shadow-rs https://github.com/shadow-maint/s
 
 EGIT_REPO_URI="https://github.com/scottfk/shadow-rs.git"
 SRC_URI="
-	https://github.com/shadow-maint/shadow/releases/download/4.20.4/${MY_P}.tar.xz
+	https://github.com/shadow-maint/shadow/releases/download/4.20.5/${MY_P}.tar.xz
 	${CARGO_CRATE_URIS}
 "
 S="${WORKDIR}/${MY_P}"
@@ -270,7 +271,7 @@ pkg_postinst() {
 	elog "chage are now shadow-rs's. Their known differences from C are in"
 	elog "${EROOT}/usr/share/doc/${PF}/shadow-rs/{QUIRKS,SECURITY}.md*."
 	elog "To go back, remove any package.mask of sys-apps/shadow::gentoo and"
-	elog "emerge the C release: emerge -1 =sys-apps/shadow-4.20.4"
-	elog "(or emerge -1K --getbinpkg=n =sys-apps/shadow-4.20.4 from a quickpkg,"
+	elog "emerge the C release: emerge -1 =sys-apps/shadow-4.20.5"
+	elog "(or emerge -1K --getbinpkg=n =sys-apps/shadow-4.20.5 from a quickpkg,"
 	elog "with FEATURES=-binpkg-request-signature if binary packages must be signed)."
 }

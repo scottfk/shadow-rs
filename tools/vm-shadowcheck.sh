@@ -2,10 +2,11 @@
 # vm-shadowcheck.sh - exercise the installed shadow programs on the test VM, for the packaging rehearsal
 #
 # 20261204 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261216 - Comment: the C build is now 4.20.5 - Claude - scottfk
 #
 # Usage (as root on the VM): vm-shadowcheck.sh OUTFILE
 #
-# Runs the same steps whichever build of sys-apps/shadow is installed (C 4.20.4
+# Runs the same steps whichever build of sys-apps/shadow is installed (C 4.20.5
 # or shadow-rs), as root and as the test users alice and bob, and writes what
 # they print, their exit statuses and the account files afterward (password
 # hashes masked: pam_unix's salts are random) to OUTFILE, so two runs can be

@@ -1,6 +1,6 @@
 # Upstream quirks, kept on purpose
 
-shadow-rs reproduces shadow **4.20.4** (with libpam, libxcrypt and glibc), as Gentoo
+shadow-rs reproduces shadow **4.20.5** (with libpam, libxcrypt and glibc), as Gentoo
 builds it, exactly, including behavior that looks like a bug. Each item here is marked
 `QUIRK` in the source, or described where the code follows C step by step. Fixing one is
 a deliberate, separate change (ideally upstream as well), not something to slip into the
@@ -25,7 +25,7 @@ section here lists where the port can't or doesn't follow C, and why.
 | low | Killed in the middle of a rewrite (`SIGXFSZ` under a small `ulimit -f`, say), a program leaves its lock files, and possibly its `.cio` temporary file, behind; the next run takes over the stale locks (their pid is gone). `passwd` raises the limit first, which a user namespace's root can't do above the hard limit. | `commonio` | `hostile_fsize_*` |
 | low | On a full disk, writing the pid into `<file>.<pid>` fails ("file write error: No space left on device") and so does the lock. | `commonio::do_lock_file` | `hostile_disk_full_*` |
 | low | An entry whose uid or gid is 4294967295 (`(uid_t) -1`) is read, but can't be written back: rewriting it fails ("failure while writing changes"). | `Passwd::put` | `hostile_uid_minus_one_*` |
-| low | `--root` and `--prefix` are found by scanning every argument before the options are parsed, so `-R`, `-P`, `--root` or `--prefix` given as another option's argument (`chage -d -R ...`) is taken as the flag too. | `process_root_flag`, `process_prefix_flag` | `chage_root_*`, `chage_prefix_*` |
+| low | `--root` and `--prefix` are found by passes of `getopt_long()` over all the options before the real one, and each pass prints getopt's complaints: an unknown option or a missing argument is reported three times by `chage` and `passwd` (a `--root` pass, a `--prefix` pass, the real one) and twice by `chsh`, `chfn` and `gpasswd`, before the usage. (4.20.4 found them by looking for the exact words, so `chage -d -R ...` took `-R` as the flag; 4.20.5 fixed that.) | `root_flag::process_root_flag`, `prefix_flag::process_prefix_flag` | `chage_usage_bad_option`, `chage_root_missing_arg`, `passwd_lower_n_twice`, `chsh_chroot_bad_option`, `gpasswd_root_bad_option` |
 | low | With `--prefix`, `login.defs` is `<prefix>//etc/login.defs` (two slashes), which shows in messages and syslog. | `process_prefix_flag` | `chage_prefix_*` |
 
 ## /etc/login.defs (lib/getdef.c)
@@ -49,14 +49,12 @@ section here lists where the port can't or doesn't follow C, and why.
 
 | Severity | Quirk | Where | Test |
 |---|---|---|---|
-| low | `-m` is in the option string but has no case: `chage -m 5 user` prints the usage and exits 2. | `chage::process_flags` | `chage_usage_lower_m` |
 | low | The interactive prompts read 199 bytes at a time: the rest of a longer answer is the answer to the next prompt. | `fields::change_field` | `chage_interactive_long_line` |
 
 ## passwd (src/passwd.c)
 
 | Severity | Quirk | Where | Test |
 |---|---|---|---|
-| low | `-n` is in the option string but has no case: `passwd -n 5 user` prints the usage and exits 6. | `passwd::main` | `passwd_usage_lower_n` |
 | low | `passwd -S` prints `-1` for the minimum age whatever the entry has (see above). | `passwd::print_status` | `passwd_status_*` |
 | medium | `passwd -s` (the new password from stdin) exits 0 even when PAM refused the change; only the message on stderr says so. | `passwd::main` | `passwd_stdin_deny` |
 | medium | `passwd --prefix` run by anyone but root reads the new password and then fails: `--prefix` gave up the setuid privileges, and the `setuid(0)` before the update can't work ("Cannot change ID to root."). | `passwd::main` | `passwd_prefix_user`, `passwd_prefix_user_nopass` |

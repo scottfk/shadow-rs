@@ -48,6 +48,26 @@ const E_BAD_ARG: i32 = 6;
 
 const PROG: &str = "passwd";
 
+const SHORT_OPTS: &str = "adehi:klqr:R:P:Suw:x:s";
+const LONG_OPTIONS: [LongOpt; 16] = [
+    LongOpt { name: "all", has_arg: false, val: b'a' },
+    LongOpt { name: "delete", has_arg: false, val: b'd' },
+    LongOpt { name: "expire", has_arg: false, val: b'e' },
+    LongOpt { name: "help", has_arg: false, val: b'h' },
+    LongOpt { name: "inactive", has_arg: true, val: b'i' },
+    LongOpt { name: "keep-tokens", has_arg: false, val: b'k' },
+    LongOpt { name: "lock", has_arg: false, val: b'l' },
+    LongOpt { name: "quiet", has_arg: false, val: b'q' },
+    LongOpt { name: "repository", has_arg: true, val: b'r' },
+    LongOpt { name: "root", has_arg: true, val: b'R' },
+    LongOpt { name: "prefix", has_arg: true, val: b'P' },
+    LongOpt { name: "status", has_arg: false, val: b'S' },
+    LongOpt { name: "unlock", has_arg: false, val: b'u' },
+    LongOpt { name: "warndays", has_arg: true, val: b'w' },
+    LongOpt { name: "maxdays", has_arg: true, val: b'x' },
+    LongOpt { name: "stdin", has_arg: false, val: b's' },
+];
+
 #[derive(Debug, Default)]
 struct St {
     name: Vec<u8>,
@@ -402,8 +422,10 @@ fn main() {
         use std::os::unix::ffi::OsStringExt;
         std::env::args_os().map(|a| a.into_vec()).collect()
     };
-    process_root_flag("-R", &argv);
-    let prefix = process_prefix_flag("-P", &argv);
+    // One array for the three getopt_long() passes, which permute it, as C's argv.
+    let mut g = sys::Getopt::new(&argv, SHORT_OPTS, &LONG_OPTIONS);
+    process_root_flag(&mut g, &LONG_OPTIONS);
+    let prefix = process_prefix_flag(&mut g, &LONG_OPTIONS);
 
     let mut st = St { use_pam: true, ..Default::default() };
     if !prefix.is_empty() {
@@ -413,25 +435,6 @@ fn main() {
     st.amroot = sys::getuid() == 0;
     sys::openlog(PROG);
 
-    let long = [
-        LongOpt { name: "all", has_arg: false, val: b'a' },
-        LongOpt { name: "delete", has_arg: false, val: b'd' },
-        LongOpt { name: "expire", has_arg: false, val: b'e' },
-        LongOpt { name: "help", has_arg: false, val: b'h' },
-        LongOpt { name: "inactive", has_arg: true, val: b'i' },
-        LongOpt { name: "keep-tokens", has_arg: false, val: b'k' },
-        LongOpt { name: "lock", has_arg: false, val: b'l' },
-        LongOpt { name: "quiet", has_arg: false, val: b'q' },
-        LongOpt { name: "repository", has_arg: true, val: b'r' },
-        LongOpt { name: "root", has_arg: true, val: b'R' },
-        LongOpt { name: "prefix", has_arg: true, val: b'P' },
-        LongOpt { name: "status", has_arg: false, val: b'S' },
-        LongOpt { name: "unlock", has_arg: false, val: b'u' },
-        LongOpt { name: "warndays", has_arg: true, val: b'w' },
-        LongOpt { name: "maxdays", has_arg: true, val: b'x' },
-        LongOpt { name: "stdin", has_arg: false, val: b's' },
-    ];
-    let mut g = sys::Getopt::new(&argv, "adehi:kln:qr:R:P:Suw:x:s", &long);
     let num = |a: &[u8]| -> i64 {
         match a2sl(a, 0, -1, i64::MAX) {
             Ok(v) => v,

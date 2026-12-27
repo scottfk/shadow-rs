@@ -11,6 +11,7 @@ pub mod env;
 pub mod fd;
 pub mod fields;
 pub mod getdef;
+pub mod getopt;
 pub mod gettime;
 pub mod groupio;
 pub mod idmapping;

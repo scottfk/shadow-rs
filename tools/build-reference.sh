@@ -2,13 +2,15 @@
 # build-reference.sh - build upstream C shadow at the pinned release, for the differential tests
 #
 # 20261204 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261216 - Reference is shadow-4.20.5 (sys-apps/shadow-4.20.5, same flags, no patches) - Claude - scottfk
 #
 # Usage: tools/build-reference.sh [DIR]
 #
 # DIR defaults to ../shadow (next to this checkout), which is where the tests
 # will look (override with SHADOW_REFERENCE=/path/to/shadow). The sources are
-# the shadow-4.20.4 release tarball; sys-apps/shadow-4.20.4 applies no source
-# patches. The configure flags are the ebuild's for hydra's
+# the release tarball named in tools/REFERENCE_TAG (shadow-4.20.5);
+# sys-apps/shadow-4.20.5 applies no source patches. The configure flags are the
+# ebuild's for hydra's
 # USE="acl pam -audit -nls -selinux -skey -split-usr -su -systemd" on glibc/Linux.
 
 set -euo pipefail
